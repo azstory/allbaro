@@ -1,4 +1,7 @@
 import argparse
+import secrets
+import time
+from http.cookies import CookieError, SimpleCookie
 import base64
 import datetime
 import json
@@ -121,30 +124,110 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def reply(self, status, body, content_type="application/json; charset=utf-8"):
+    def reply(self, status, body, content_type="application/json; charset=utf-8", cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
-    def respond(self, status, data):
-        self.reply(status, json.dumps(data, ensure_ascii=False).encode())
+    def respond(self, status, data, cookie=None):
+        self.reply(status, json.dumps(data, ensure_ascii=False).encode(), cookie=cookie)
+
+
+    def local_registration(self):
+        return (self.client_address[0] == "127.0.0.1"
+                and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+                and not any(self.headers.get(name) for name in ("X-Forwarded-For", "X-Forwarded-Proto", "Forwarded"))
+                and (self.command == "GET" or self.headers.get("Origin") ==
+                     f"http://127.0.0.1:{self.server.server_port}"))
+
+    def remote_registration(self):
+        host = self.headers.get("Host", "")
+        return (self.client_address[0] == "127.0.0.1"
+                and self.headers.get("X-Forwarded-Proto") == "https"
+                and (self.command == "GET" or self.headers.get("Origin") == f"https://{host}"))
+
+    def paired(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return False
+        value = cookie.get("allbaro_device")
+        return bool(value and self.server.registration.authenticate(value.value))
 
     def registration_access(self):
         registry = self.server.registration
         if registry is None:
-            self.respond(503, {"error": "PC에서 등록 기능을 켜고 시작하세요."})
-        elif not registry.authenticate(self.headers.get("X-Allbaro-Registration", "")):
-            self.respond(403, {"error": "PC 서버 창의 등록 키를 확인하세요."})
-        else:
+            self.respond(503, {"error": "PC에서 자동 업데이트 서버를 시작하세요."})
+        elif self.local_registration() or (self.remote_registration() and self.paired()):
             return registry
+        else:
+            self.respond(403, {"error": "먼저 PC에서 이 브라우저 연결을 승인하세요."})
         return None
 
+    def pairing(self):
+        registry = self.server.registration
+        local = self.local_registration()
+        remote = self.remote_registration()
+        if not registry or not (local or remote):
+            self.respond(403, {"error": "PC 로컬 화면 또는 DDNS HTTPS 주소에서 연결하세요."})
+            return
+        route = self.path
+        if route == "/api/device" and self.command == "GET":
+            self.respond(200, {"local": local, "paired": local or self.paired()})
+            return
+        if self.command != "POST" or self.headers.get("Content-Length") != "0":
+            self.respond(405, {"error": "브라우저 연결 요청을 확인하세요."})
+            return
+        with self.server.device_lock:
+            pending = self.server.devices
+            now = time.monotonic()
+            for ticket, item in list(pending.items()):
+                if item["expires"] <= now:
+                    del pending[ticket]
+            if route == "/api/device/request" and remote and len(pending) < 12:
+                ticket = secrets.token_urlsafe(24)
+                used = {item["number"] for item in pending.values()}
+                number = f"{secrets.randbelow(1000000):06d}"
+                while number in used:
+                    number = f"{secrets.randbelow(1000000):06d}"
+                pending[ticket] = {"number": number, "expires": now + 180, "approved": False}
+                self.respond(202, {"ticket": ticket, "number": number})
+                return
+            if route == "/api/device/list" and local:
+                self.respond(200, {"requests": [item["number"] for item in pending.values() if not item["approved"]]})
+                return
+            if route.startswith("/api/device/approve/") and local:
+                number = route.rsplit("/", 1)[-1]
+                for item in pending.values():
+                    if item["number"] == number and not item["approved"]:
+                        item["approved"] = True
+                        self.respond(200, {"approved": True})
+                        return
+            if route.startswith("/api/device/finish/") and remote:
+                ticket = route.rsplit("/", 1)[-1]
+                item = pending.get(ticket)
+                if item:
+                    if item["approved"]:
+                        del pending[ticket]
+                        cookie = f"allbaro_device={registry.key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000"
+                        self.respond(200, {"paired": True}, cookie=cookie)
+                    else:
+                        self.respond(202, {"paired": False})
+                    return
+        self.respond(400, {"error": "연결 요청이 없거나 만료됐습니다. 다시 연결하세요."})
+
     def do_GET(self):
+        if self.path == "/api/device":
+            self.pairing()
+            return
         if self.path.startswith("/api/registration/"):
             registry = self.registration_access()
             if registry:
@@ -213,6 +296,9 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(202, state)
 
     def do_POST(self):
+        if self.path.startswith("/api/device/"):
+            self.pairing()
+            return
         if self.path == "/api/login":
             self.submit_login()
             return
@@ -261,11 +347,13 @@ def main():
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
         server.registration = Registration() if args.register else None
+        server.devices = {}
+        server.device_lock = threading.Lock()
         stop = threading.Event()
         server.restart_requested = False
         worker = None
         if server.registration:
-            print(f"올바로 등록 키: {server.registration.key}", flush=True)
+            print(f"휴대폰 연결 승인: http://127.0.0.1:{args.port}/", flush=True)
             worker = threading.Thread(target=server.registration.run, daemon=True)
             worker.start()
         updater = None
