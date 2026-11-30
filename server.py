@@ -3,6 +3,7 @@ import base64
 import datetime
 import json
 from pathlib import Path
+from registration import Registration, validated
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -132,13 +133,58 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, status, data):
         self.reply(status, json.dumps(data, ensure_ascii=False).encode())
 
+    def registration_access(self):
+        registry = self.server.registration
+        if registry is None:
+            self.respond(503, {"error": "PC에서 등록 기능을 켜고 시작하세요."})
+        elif not registry.authenticate(self.headers.get("X-Allbaro-Registration", "")):
+            self.respond(403, {"error": "PC 서버 창의 등록 키를 확인하세요."})
+        else:
+            return registry
+        return None
+
     def do_GET(self):
+        if self.path.startswith("/api/registration/"):
+            registry = self.registration_access()
+            if registry:
+                state = registry.snapshot(self.path.rsplit("/", 1)[-1])
+                if state is None:
+                    self.respond(404, {"error": "등록 상태를 찾지 못했습니다. PC에서 내역을 확인하세요."})
+                else:
+                    self.respond(200, state)
+            return
         if self.path in ("/", "/index.html"):
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         else:
             self.respond(404, {"error": "페이지를 찾을 수 없습니다."})
 
+    def submit_registration(self):
+        registry = self.registration_access()
+        if not registry:
+            return
+        size = self.headers.get("Content-Length", "")
+        if self.headers.get("Content-Type") != "application/json":
+            self.respond(415, {"error": "웹 도우미에서 등록 요청을 보내세요."})
+            return
+        if not size.isascii() or not size.isdigit() or len(size) > 9 or not 0 < int(size) <= 17 * 1024 * 1024:
+            self.respond(413, {"error": "12MB 이하 사진을 선택하세요."})
+            return
+        try:
+            request = json.loads(self.rfile.read(int(size)))
+            fields = validated(request["fields"])
+            image = base64.b64decode(request["photo"], validate=True)
+            if len(image) > MAX_BYTES or not image.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
+                raise ValueError("12MB 이하의 JPG 또는 PNG가 필요합니다.")
+            state = registry.enqueue(fields, image)
+        except (ValueError, TypeError, KeyError) as error:
+            self.respond(400, {"error": str(error) if isinstance(error, ValueError) else "등록 요청을 읽지 못했습니다."})
+            return
+        self.respond(202, state)
+
     def do_POST(self):
+        if self.path == "/api/registration":
+            self.submit_registration()
+            return
         if self.path != "/api/read":
             self.respond(404, {"error": "페이지를 찾을 수 없습니다."})
             return
@@ -171,11 +217,16 @@ def main():
     parser.add_argument("--lan", action="store_true")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--kobold-port", type=int, default=5001)
+    parser.add_argument("--register", action="store_true")
     args = parser.parse_args()
     address = "0.0.0.0" if args.lan else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), Handler) as server:
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
+        server.registration = Registration() if args.register else None
+        if server.registration:
+            print(f"올바로 등록 키: {server.registration.key}", flush=True)
+            threading.Thread(target=server.registration.run, daemon=True).start()
         print(f"PC: http://127.0.0.1:{args.port}/")
         if args.lan:
             print(f"iPhone (같은 Wi-Fi): http://PC의-IPv4주소:{args.port}/")
