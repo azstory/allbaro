@@ -276,56 +276,94 @@ class Registration:
         with self.lock:
             return dict(self.state) if self.state and self.state["id"] == identifier else None
 
+    def run_jobs(self, context):
+        while not self.stop.is_set() and context.pages:
+            try:
+                kind, state, fields, image, digest = self.pending.get(timeout=0.35)
+            except queue.Empty:
+                context.cookies()
+                continue
+            with self.lock:
+                state.update(status="running", message="올바로 로그인 중입니다." if kind == "login" else "올바로에서 입력과 첨부를 진행 중입니다.")
+            try:
+                if kind == "login":
+                    login(context, fields)
+                    outcome = ("signed_in", "올바로 로그인 상태를 확인했습니다.")
+                else:
+                    submit(context, fields, image, state)
+                    outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
+            except Exception as error:
+                if state["save_started"]:
+                    outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
+                else:
+                    note = str(error) if isinstance(error, ValueError) else "PC의 올바로 입력 화면과 로그인 상태를 확인하세요."
+                    outcome = ("stopped", note)
+            with self.lock:
+                if state["save_started"]:
+                    self.submitted.add(digest)
+                state.update(status=outcome[0], message=outcome[1])
+            if kind == "login":
+                fields.clear()
+            del fields, image
+
     def run(self):
         try:
             from playwright.sync_api import sync_playwright
-            directory = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AllbaroHelper" / "chrome-profile"
-            with sync_playwright() as browser:
-                context = browser.chromium.launch_persistent_context(str(directory), channel="chrome", headless=False)
-                context.set_default_timeout(6000)
-                page = context.pages[0] if context.pages else context.new_page()
-                try:
-                    page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
-                except Exception as error:
-                    print(f"올바로 시작 페이지를 열지 못했습니다 ({type(error).__name__}). 전용 Chrome에서 다시 열어주세요.", flush=True)
-                self.ready = True
-                while not self.stop.is_set() and context.pages:
-                    try:
-                        kind, state, fields, image, digest = self.pending.get(timeout=0.35)
-                    except queue.Empty:
-                        if context.pages:
-                            context.pages[0].wait_for_timeout(100)
-                        continue
-                    with self.lock:
-                        state.update(status="running", message="올바로 로그인 중입니다." if kind == "login" else "올바로에서 입력과 첨부를 진행 중입니다.")
-                    try:
-                        if kind == "login":
-                            login(context, fields)
-                            outcome = ("signed_in", "올바로 로그인 상태를 확인했습니다.")
-                        else:
-                            submit(context, fields, image, state)
-                            outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
-                    except Exception as error:
-                        if state["save_started"]:
-                            outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
-                        else:
-                            note = str(error) if isinstance(error, ValueError) else "PC의 올바로 입력 화면과 로그인 상태를 확인하세요."
-                            outcome = ("stopped", note)
-                    with self.lock:
-                        if state["save_started"]:
-                            self.submitted.add(digest)
-                        state.update(status=outcome[0], message=outcome[1])
-                    if kind == "login":
-                        fields.clear()
-                    del fields, image
-                context.close()
         except ImportError:
             self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
+            print(self.error, flush=True)
+            return
+
+        directory = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AllbaroHelper" / "chrome-profile"
+        try:
+            with sync_playwright() as browser:
+                for attempt in range(3):
+                    if self.stop.is_set():
+                        return
+                    context = None
+                    try:
+                        context = browser.chromium.launch_persistent_context(
+                            str(directory), channel="chrome", headless=False)
+                        context.set_default_timeout(6000)
+                        page = context.pages[0] if context.pages else context.new_page()
+                        try:
+                            page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
+                        except Exception as error:
+                            print(f"올바로 시작 페이지 확인: {type(error).__name__}", flush=True)
+                        if context.pages and not self.stop.is_set():
+                            self.error = ""
+                            self.ready = True
+                            self.run_jobs(context)
+                    except Exception as error:
+                        if not self.stop.is_set():
+                            detail = str(error).splitlines()
+                            print(f"Chrome 연결 오류: {type(error).__name__}: {detail[0] if detail else '세부 메시지 없음'}", flush=True)
+                    finally:
+                        with self.lock:
+                            self.ready = False
+                            try:
+                                kind, state, fields, _, _ = self.pending.get_nowait()
+                            except queue.Empty:
+                                pass
+                            else:
+                                if kind == "login":
+                                    fields.clear()
+                                state.update(status="stopped", message="Chrome 연결이 종료되었습니다. 다시 연결된 뒤 요청하세요.")
+                        if context is not None:
+                            try:
+                                context.close()
+                            except Exception:
+                                pass
+                    if self.stop.is_set():
+                        return
+                    if attempt < 2:
+                        self.error = "PC의 전용 Chrome에 다시 연결하고 있습니다."
+                        print(self.error, flush=True)
+                        if self.stop.wait(5):
+                            return
+                self.error = "PC의 전용 Chrome 연결에 실패했습니다. 전용 Chrome 창을 확인하세요."
         except Exception as error:
-            self.error = "PC의 Chrome 연결 브라우저를 열지 못했습니다. Chrome을 확인하고 등록 서버를 다시 시작하세요."
-            detail = str(error).splitlines()
-            print(f"Chrome 시작 오류: {type(error).__name__}: {detail[0] if detail else '세부 메시지 없음'}", flush=True)
+            self.error = f"Chrome 연결을 준비하지 못했습니다 ({type(error).__name__})."
         finally:
-            self.ready = False
-            if self.error:
+            if self.error and not self.stop.is_set():
                 print(self.error, flush=True)
