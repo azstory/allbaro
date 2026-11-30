@@ -193,6 +193,46 @@ def submit(context, fields, image, state):
         state="visible", timeout=10000)
 
 
+LOGIN_PATH = re.compile(r"/siren/cc/li/idxCcLiIgtSirenLgn\.do(?:[?#]|$)", re.I)
+
+
+def login(context, credentials):
+    def signed_in(page):
+        return ((SITE.match(page.url) and LIST.search(page.url)) or
+                (SITE.match(page.url) and page.get_by_text("로그아웃", exact=True).first.is_visible()))
+
+    if any(signed_in(page) for page in context.pages):
+        return
+    entry = next((page for page in context.pages if SITE.match(page.url) and LOGIN_PATH.search(page.url)), None)
+    if entry is None:
+        entry = context.new_page()
+        entry.goto(LOGIN, wait_until="domcontentloaded", timeout=20000)
+    if not SITE.match(entry.url) or not LOGIN_PATH.search(entry.url):
+        raise ValueError("올바로 공식 로그인 화면을 확인하지 못했습니다.")
+    account = only(entry.get_by_placeholder(re.compile(r"아이디|사용자\s*ID", re.I))
+                   .or_(entry.get_by_label(re.compile(r"아이디|사용자\s*ID", re.I))), "아이디")
+    password = only(entry.locator('input[type="password"]'), "비밀번호")
+    action = password.evaluate("(element) => element.form?.action || ''")
+    if action and not SITE.match(action):
+        raise ValueError("올바로 공식 로그인 폼을 확인하지 못했습니다.")
+    submit_button = button(entry, "로그인")
+    try:
+        account.fill(credentials["username"])
+        password.fill(credentials["password"])
+        submit_button.click()
+        for _ in range(40):
+            if any(signed_in(page) for page in context.pages):
+                return
+            entry.wait_for_timeout(250)
+        raise ValueError("올바로 로그인 성공을 확인하지 못했습니다. 계정 정보나 추가 인증은 PC의 전용 Chrome에서 확인하세요.")
+    finally:
+        try:
+            if SITE.match(entry.url) and LOGIN_PATH.search(entry.url) and password.is_visible():
+                password.fill("")
+        except Exception:
+            pass
+
+
 class Registration:
     def __init__(self):
         self.key = secrets.token_urlsafe(18)
@@ -217,7 +257,18 @@ class Registration:
                 raise ValueError("이 사진은 이미 저장을 시도했습니다. 올바로 목록에서 먼저 확인하세요.")
             self.state = {"id": secrets.token_hex(12), "status": "queued", "message": "등록 요청을 받았습니다.",
                           "save_started": False}
-            self.pending.put_nowait((self.state, fields, image, digest))
+            self.pending.put_nowait(("register", self.state, fields, image, digest))
+            return dict(self.state)
+
+    def enqueue_login(self, username, password):
+        with self.lock:
+            if not self.ready:
+                raise ValueError(self.error or "PC의 전용 Chrome이 아직 준비되지 않았습니다.")
+            if self.state and self.state["status"] in ("queued", "running"):
+                raise ValueError("앞선 요청을 처리 중입니다.")
+            self.state = {"id": secrets.token_hex(12), "status": "queued", "message": "올바로 로그인을 요청했습니다.",
+                          "save_started": False}
+            self.pending.put_nowait(("login", self.state, {"username": username, "password": password}, None, None))
             return dict(self.state)
 
     def snapshot(self, identifier):
@@ -236,16 +287,20 @@ class Registration:
                 self.ready = True
                 while context.pages:
                     try:
-                        state, fields, image, digest = self.pending.get(timeout=0.35)
+                        kind, state, fields, image, digest = self.pending.get(timeout=0.35)
                     except queue.Empty:
                         if context.pages:
                             context.pages[0].wait_for_timeout(100)
                         continue
                     with self.lock:
-                        state.update(status="running", message="올바로에서 입력과 첨부를 진행 중입니다.")
+                        state.update(status="running", message="올바로 로그인 중입니다." if kind == "login" else "올바로에서 입력과 첨부를 진행 중입니다.")
                     try:
-                        submit(context, fields, image, state)
-                        outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
+                        if kind == "login":
+                            login(context, fields)
+                            outcome = ("signed_in", "올바로 로그인 상태를 확인했습니다.")
+                        else:
+                            submit(context, fields, image, state)
+                            outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
                     except Exception as error:
                         if state["save_started"]:
                             outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
@@ -256,7 +311,9 @@ class Registration:
                         if state["save_started"]:
                             self.submitted.add(digest)
                         state.update(status=outcome[0], message=outcome[1])
-                    del image
+                    if kind == "login":
+                        fields.clear()
+                    del fields, image
         except ImportError:
             self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
         except Exception:
