@@ -27,7 +27,18 @@
 <body>
 <main>
   <h1>올바로 계량증명서 입력</h1>
-  <p><a href="https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do" target="_blank" rel="noopener">올바로 공식 로그인 열기</a></p>
+  <section>
+    <h2>올바로 로그인</h2>
+    <form id="allbaro-login" autocomplete="off">
+      <label>PC 서버 창의 등록 키 <input id="registration-key" type="password" required autocomplete="off"></label>
+      <div class="fields">
+        <label>올바로 아이디 <input id="allbaro-user" type="text" required maxlength="128" autocapitalize="none" autocomplete="off"></label>
+        <label>올바로 비밀번호 <input id="allbaro-password" type="password" required maxlength="256" autocomplete="off"></label>
+      </div>
+      <button id="login-button" type="submit">로그인</button>
+      <p id="login-status" role="status"></p>
+    </form>
+  </section>
   <section>
     <h2>사진 읽기</h2>
     <label>계량증명서 사진 <input id="photo" type="file" accept=".jpg,.jpeg,.png"></label>
@@ -44,7 +55,6 @@
     <button id="retry" type="button" hidden>로컬 AI로 사진 읽기</button>
     <details>
       <summary>PC 로그인 세션으로 자동 등록</summary>
-      <label>PC 서버 창의 등록 키 <input id="registration-key" type="password" autocomplete="off"></label>
       <p>사진과 입력값을 확인하고 누르면 PC의 올바로 브라우저에서 최종 저장까지 진행합니다.</p>
       <button type="button" id="register">올바로 자동 등록</button>
       <p id="registration-status" role="status"></p>
@@ -219,6 +229,43 @@ async function copy(textarea) {
     return document.execCommand("copy");
   }
 }
+el("allbaro-login").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = el("login-button");
+  const display = el("login-status");
+  if (!window.isSecureContext && location.hostname !== "127.0.0.1") {
+    display.textContent = "로그인은 HTTPS 주소에서 사용하세요.";
+    return;
+  }
+  button.disabled = true;
+  display.textContent = "PC 전용 Chrome으로 로그인 요청을 보내는 중입니다.";
+  try {
+    const headers = {"Content-Type":"application/json", "X-Allbaro-Registration":el("registration-key").value.trim()};
+    const body = JSON.stringify({username:el("allbaro-user").value.trim(), password:el("allbaro-password").value});
+    el("allbaro-password").value = "";
+    let response = await fetch("./api/login",{method:"POST",headers,body,redirect:"error"});
+    let result = await response.json();
+    if (!response.ok) {
+      display.textContent = result.error || "로그인 요청을 받지 못했습니다.";
+      return;
+    }
+    const id = result.id;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      display.textContent = result.message;
+      if (!["queued","running"].includes(result.status)) return;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      response = await fetch("./api/registration/" + encodeURIComponent(id), {headers,cache:"no-store",redirect:"error"});
+      if (!response.ok) throw new Error();
+      result = await response.json();
+    }
+    display.textContent = "로그인 상태를 PC 전용 Chrome에서 확인하세요.";
+  } catch {
+    display.textContent = "로그인 상태를 받지 못했습니다. PC 전용 Chrome에서 확인하세요.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
 el("register").addEventListener("click", async () => {
   const control = el("register");
   const display = el("registration-status");
