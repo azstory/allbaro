@@ -235,7 +235,8 @@ def login(context, credentials):
 
 class Registration:
     def __init__(self):
-        self.key = secrets.token_urlsafe(18)
+        self.key = os.environ.get("ALLBARO_REGISTRATION_KEY") or secrets.token_urlsafe(18)
+        self.stop = threading.Event()
         self.pending = queue.Queue(maxsize=1)
         self.lock = threading.Lock()
         self.state = None
@@ -285,7 +286,7 @@ class Registration:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
                 self.ready = True
-                while context.pages:
+                while not self.stop.is_set() and context.pages:
                     try:
                         kind, state, fields, image, digest = self.pending.get(timeout=0.35)
                     except queue.Empty:
@@ -314,6 +315,7 @@ class Registration:
                     if kind == "login":
                         fields.clear()
                     del fields, image
+                context.close()
         except ImportError:
             self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
         except Exception:
