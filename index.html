@@ -42,6 +42,13 @@
     <button type="button" id="save-draft">원본 사진 포함 등록 파일 받기</button>
     
     <button id="retry" type="button" hidden>로컬 AI로 사진 읽기</button>
+    <details>
+      <summary>PC 로그인 세션으로 자동 등록</summary>
+      <label>PC 서버 창의 등록 키 <input id="registration-key" type="password" autocomplete="off"></label>
+      <p>사진과 입력값을 확인하고 누르면 PC의 올바로 브라우저에서 최종 저장까지 진행합니다.</p>
+      <button type="button" id="register">올바로 자동 등록</button>
+      <p id="registration-status" role="status"></p>
+    </details>
     <p id="evidence" hidden></p>
     <p id="status" role="status">사진은 이 PC의 로컬 AI에서 읽습니다.</p>
     <details id="text-help" hidden>
@@ -212,6 +219,54 @@ async function copy(textarea) {
     return document.execCommand("copy");
   }
 }
+el("register").addEventListener("click", async () => {
+  const control = el("register");
+  const display = el("registration-status");
+  const key = el("registration-key").value.trim();
+  const file = el("photo").files[0];
+  const fields = Object.fromEntries([...keys, "received"].map(id => [id, el(id).value.trim()]));
+  fields.gross = fields.gross.replaceAll(",", "");
+  if (!key || !file || !file.size || file.size > 12 * 1024 * 1024 ||
+      Object.values(fields).some(value => !value)) {
+    display.textContent = "사진, 등록 키와 다섯 입력값을 확인하세요.";
+    return;
+  }
+  control.disabled = true;
+  display.textContent = "PC에 등록을 요청하고 있습니다.";
+  let sent = false;
+  try {
+    const photo = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const headers = {"Content-Type": "application/json", "X-Allbaro-Registration": key};
+    sent = true;
+    let reply = await fetch("./api/registration", {method:"POST", headers, body:JSON.stringify({photo, fields})});
+    let result = await reply.json();
+    if (!reply.ok) {
+      display.textContent = result.error || "등록 요청을 받지 못했습니다.";
+      return;
+    }
+    const identifier = result.id;
+    for (let attempt = 0; attempt < 90; attempt++) {
+      display.textContent = result.message;
+      if (!["queued", "running"].includes(result.status)) return;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      reply = await fetch("./api/registration/" + encodeURIComponent(identifier), {headers, cache:"no-store"});
+      if (!reply.ok) throw new Error();
+      result = await reply.json();
+    }
+    display.textContent = "확인 시간이 초과됐습니다. 재요청 전에 PC의 올바로 목록을 확인하세요.";
+  } catch {
+    display.textContent = sent ? "등록 결과를 받지 못했습니다. 재요청 전에 PC의 올바로 목록을 확인하세요." :
+      "사진 파일을 읽지 못했습니다.";
+  } finally {
+    control.disabled = false;
+  }
+});
+
 el("save-draft").addEventListener("click", async () => {
   const file = el("photo").files[0];
   const fields = Object.fromEntries([...keys, "received"].map(key => [key, el(key).value.trim()]));
