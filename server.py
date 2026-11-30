@@ -181,7 +181,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.respond(202, state)
 
+    def submit_login(self):
+        registry = self.registration_access()
+        if not registry:
+            return
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin", "")
+        loopback = self.client_address[0] in ("127.0.0.1", "::1")
+        local = loopback and host == f"127.0.0.1:{self.server.server_port}" and origin == f"http://{host}"
+        secure = loopback and self.headers.get("X-Forwarded-Proto") == "https" and origin == f"https://{host}"
+        if not (local or secure):
+            self.respond(403, {"error": "PC의 로컬 주소 또는 Caddy의 HTTPS 주소에서 로그인하세요."})
+            return
+        size = self.headers.get("Content-Length", "")
+        if (self.headers.get("Content-Type") != "application/json" or not size.isascii() or
+                not size.isdigit() or len(size) > 5 or not 0 < int(size) <= 4096):
+            self.respond(400, {"error": "로그인 요청을 읽지 못했습니다."})
+            return
+        try:
+            data = json.loads(self.rfile.read(int(size)))
+            username, password = data["username"], data["password"]
+            if not isinstance(username, str) or not isinstance(password, str) or not (
+                0 < len(username) <= 128 and 0 < len(password) <= 256
+            ):
+                raise ValueError("아이디와 비밀번호를 입력하세요.")
+            state = registry.enqueue_login(username, password)
+        except (ValueError, TypeError, KeyError) as error:
+            self.respond(400, {"error": str(error) if isinstance(error, ValueError) else "로그인 요청을 읽지 못했습니다."})
+            return
+        self.respond(202, state)
+
     def do_POST(self):
+        if self.path == "/api/login":
+            self.submit_login()
+            return
         if self.path == "/api/registration":
             self.submit_registration()
             return
