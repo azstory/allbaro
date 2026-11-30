@@ -4,6 +4,7 @@ import datetime
 import json
 from pathlib import Path
 from registration import Registration, validated
+import autoupdate
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -251,15 +252,26 @@ def main():
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--kobold-port", type=int, default=5001)
     parser.add_argument("--register", action="store_true")
+    parser.add_argument("--auto-update", action="store_true")
     args = parser.parse_args()
+    if args.auto_update and not args.register:
+        parser.error("--auto-update requires --register")
     address = "0.0.0.0" if args.lan else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), Handler) as server:
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
         server.registration = Registration() if args.register else None
+        stop = threading.Event()
+        server.restart_requested = False
+        worker = None
         if server.registration:
             print(f"올바로 등록 키: {server.registration.key}", flush=True)
-            threading.Thread(target=server.registration.run, daemon=True).start()
+            worker = threading.Thread(target=server.registration.run, daemon=True)
+            worker.start()
+        updater = None
+        if args.auto_update:
+            updater = threading.Thread(target=autoupdate.monitor, args=(server, stop), daemon=True)
+            updater.start()
         print(f"PC: http://127.0.0.1:{args.port}/")
         if args.lan:
             print(f"iPhone (같은 Wi-Fi): http://PC의-IPv4주소:{args.port}/")
@@ -268,7 +280,16 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
+            if server.registration:
+                server.registration.stop.set()
+            if worker:
+                worker.join(timeout=45)
+            if updater:
+                updater.join(timeout=3)
+        return autoupdate.RESTART if server.restart_requested else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
