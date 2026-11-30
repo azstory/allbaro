@@ -284,7 +284,10 @@ class Registration:
                 context = browser.chromium.launch_persistent_context(str(directory), channel="chrome", headless=False)
                 context.set_default_timeout(6000)
                 page = context.pages[0] if context.pages else context.new_page()
-                page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
+                try:
+                    page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
+                except Exception as error:
+                    print(f"올바로 시작 페이지를 열지 못했습니다 ({type(error).__name__}). 전용 Chrome에서 다시 열어주세요.", flush=True)
                 self.ready = True
                 while not self.stop.is_set() and context.pages:
                     try:
@@ -318,8 +321,10 @@ class Registration:
                 context.close()
         except ImportError:
             self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
-        except Exception:
+        except Exception as error:
             self.error = "PC의 Chrome 연결 브라우저를 열지 못했습니다. Chrome을 확인하고 등록 서버를 다시 시작하세요."
+            detail = str(error).splitlines()
+            print(f"Chrome 시작 오류: {type(error).__name__}: {detail[0] if detail else '세부 메시지 없음'}", flush=True)
         finally:
             self.ready = False
             if self.error:
