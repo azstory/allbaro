@@ -1,0 +1,267 @@
+import datetime
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import threading
+
+LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
+SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
+POPUP = re.compile(r"/cc/ee/ccee[il]oteqpmnsubsendpop\.do(?:[?#]|$)", re.I)
+LIST = re.compile(r"/cc/ee/idxccee[il]oteqpmnsttuslist\.do(?:[?#]|$)", re.I)
+CONTROL = 'input:not([type]),input[type="text"],input[type="date"],input[type="number"]'
+
+
+def validated(raw):
+    fields = {}
+    patterns = {"date": r"20\d{2}-\d{2}-\d{2}", "received": r"20\d{2}-\d{2}-\d{2}",
+                "time": r"(?:[01]\d|2[0-3]):[0-5]\d",
+                "vehicle": r"(?:[가-힣]{2,3})?(?:\d{1,3}[가-힣])?\d{4}",
+                "gross": r"[1-9]\d{0,6}"}
+    for key, pattern in patterns.items():
+        value = raw.get(key) if isinstance(raw, dict) else None
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise ValueError("계량일시·인수일자·차량번호·총중량을 확인하세요.")
+        fields[key] = value
+    for key in ("date", "received"):
+        datetime.date.fromisoformat(fields[key])
+    return fields
+
+
+def plate(value):
+    return re.sub(r"[^가-힣0-9]", "", value)
+
+
+def matching_rows(rows, received, vehicle):
+    return [index for index, row in enumerate(rows)
+            if row["received"].strip() == received and plate(row["vehicle"]) == vehicle and row["number"].strip()]
+
+
+def only(locator, label):
+    visible = [item for item in locator.all() if item.is_visible()]
+    if len(visible) != 1:
+        raise ValueError(f"올바로 화면에서 ‘{label}’을 하나로 확인하지 못했습니다.")
+    return visible[0]
+
+
+def button(scope, label):
+    return only(scope.get_by_role("button", name=label, exact=True)
+                .or_(scope.get_by_role("link", name=label, exact=True)), label)
+
+
+def row(scope, label):
+    cell = scope.locator("th,td").filter(has_text=re.compile(r"^\s*[*＊]?\s*" + label + r"\s*$"))
+    return only(scope.locator("tr").filter(has=cell), label)
+
+
+def set_value(control, value):
+    control.evaluate("""(element, value) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value);
+        element.dispatchEvent(new Event('input', {bubbles:true}));
+        element.dispatchEvent(new Event('change', {bubbles:true}));
+    }""", value)
+    if control.input_value().replace(",", "") != value:
+        raise ValueError("올바로 화면에 입력값이 반영되지 않았습니다.")
+
+
+def select_option(select, matches, label):
+    options = select.locator("option").evaluate_all(
+        "(items) => items.filter(item => !item.disabled).map(item => [item.value,item.text.trim()])")
+    found = [(value, text) for value, text in options if value and matches(value, text)]
+    if len(found) != 1:
+        raise ValueError(f"‘{label}’ 목록에서 일치하는 항목이 한 건이어야 합니다.")
+    value, text = found[0]
+    select.select_option(value=value)
+    if select.input_value() != value:
+        raise ValueError(f"‘{label}’ 선택을 확인하지 못했습니다.")
+    return text
+
+
+def choose_manifest(page, fields, vehicle):
+    manifest = row(page, "인계서번호")
+    number = only(manifest.locator(CONTROL), "인계서번호")
+    if number.input_value().strip():
+        raise ValueError("새 대체전송 입력창을 열고 다시 요청하세요. 기존 인계서가 이미 선택돼 있습니다.")
+    button(manifest, "조회").click()
+    page.get_by_text("인계서번호 조회", exact=True).wait_for(state="visible", timeout=8000)
+    page.wait_for_function("""() => [...document.querySelectorAll('table')].some(table =>
+        table.getClientRects().length && [...table.rows].some(row => {
+            const labels = Array.from(row.cells, cell => cell.textContent.replace(/\\s/g, ''));
+            return labels.includes('인수일자') && labels.includes('차량번호') &&
+                (labels.includes('인계번호') || labels.includes('인계서번호'));
+        }) && table.querySelector('tbody input[type=checkbox]'))""", timeout=8000)
+    grids = []
+    for table in page.locator("table").all():
+        if not table.is_visible():
+            continue
+        for header in table.locator("tr").all():
+            labels = [re.sub(r"\s", "", value) for value in header.locator("th,td").all_text_contents()]
+            names = next((name for name in ("인계번호", "인계서번호") if name in labels), None)
+            if names and "인수일자" in labels and "차량번호" in labels:
+                grids.append((table, [labels.index(name) for name in (names, "인수일자", "차량번호")]))
+                break
+    if len(grids) != 1:
+        raise ValueError("인계서 조회 표를 확인하지 못했습니다.")
+    table, cols = grids[0]
+    records, controls = [], []
+    for record in table.locator("tbody tr").all():
+        cells = record.locator("td").all_text_contents()
+        checkbox = record.get_by_role("checkbox")
+        if record.is_visible() and len(cells) > max(cols) and checkbox.count() == 1:
+            records.append(dict(zip(("number", "received", "vehicle"), (cells[col] for col in cols))))
+            controls.append(checkbox)
+    matches = matching_rows(records, fields["received"], vehicle)
+    if len(matches) != 1:
+        raise ValueError("인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
+    index = matches[0]
+    if any(item.is_checked() for i, item in enumerate(controls) if i != index):
+        raise ValueError("다른 인계서가 선택돼 있습니다.")
+    controls[index].check()
+    button(page, "선택").click()
+    if number.input_value().strip() != records[index]["number"].strip():
+        raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
+
+
+def find_form(context):
+    pages = [page for page in context.pages if SITE.match(page.url)]
+    forms = [page for page in pages if POPUP.search(page.url)]
+    if len(forms) == 1:
+        return forms[0]
+    if forms:
+        raise ValueError("올바로 대체전송 입력창을 하나만 열어주세요.")
+    lists = [page for page in pages if LIST.search(page.url)]
+    if not lists and pages:
+        page = pages[-1]
+        try:
+            page.get_by_text("현장정보", exact=True).first.hover(timeout=2500)
+            only(page.get_by_text("영상정보 및 계량값", exact=True), "영상정보 및 계량값").click(timeout=4000)
+            page.wait_for_url(LIST, timeout=6000)
+            lists = [page]
+        except Exception as error:
+            raise ValueError("PC의 연결 브라우저에서 올바로에 로그인하고 ‘영상정보 및 계량값’을 열어주세요.") from error
+    if len(lists) != 1:
+        raise ValueError("PC의 연결 브라우저에서 올바로에 로그인하고 ‘영상정보 및 계량값’을 열어주세요.")
+    with lists[0].expect_popup(timeout=8000) as popup:
+        button(lists[0], "대체전송입력").click()
+    page = popup.value
+    page.wait_for_url(POPUP, timeout=8000)
+    if not SITE.match(page.url):
+        raise ValueError("올바로 공식 입력창이 아닙니다.")
+    return page
+
+
+def submit(context, fields, image, state):
+    page = find_form(context)
+    kind = page.get_by_role("radio", name="공인계량시설 계량정보", exact=True)
+    if kind.count() != 1 or not kind.is_checked():
+        only(page.get_by_text("공인계량시설 계량정보", exact=True), "공인계량시설 계량정보").click()
+        page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까")).wait_for(state="visible", timeout=5000)
+        button(page, "확인").click()
+    measured = row(page, "계량일시")
+    set_value(only(measured.locator(CONTROL), "계량 날짜"), fields["date"])
+    set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), fields["received"])
+    selects = [item for item in measured.locator("select").all() if item.is_visible()]
+    if len(selects) != 2:
+        raise ValueError("계량 시각 입력칸을 확인하지 못했습니다.")
+    for control, value, label in zip(selects, fields["time"].split(":"), ("시", "분")):
+        select_option(control, lambda code, name: any(
+            item.isdigit() and int(item) == int(value) for item in (code, name)), label)
+    vehicle = fields["vehicle"]
+    chosen = select_option(only(row(page, "차량번호").locator("select"), "차량번호"),
+                           lambda code, name: plate(name) == vehicle or
+                           (len(vehicle) == 4 and plate(name).endswith(vehicle)), "차량번호")
+    set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
+    choose_manifest(page, fields, plate(chosen))
+    png = image.startswith(b"\x89PNG")
+    filename = "allbaro-" + state["id"][:12] + (".png" if png else ".jpg")
+    payload = {"name": filename, "mimeType": "image/png" if png else "image/jpeg", "buffer": image}
+    upload = page.locator('input[type="file"]:enabled')
+    if upload.count() == 1:
+        upload.set_input_files(payload)
+    else:
+        with page.expect_file_chooser(timeout=5000) as choice:
+            button(page, "추가").click()
+        choice.value.set_files(payload)
+    page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
+    save = button(page, "저장")
+    state["save_started"] = True
+    save.click(timeout=5000)
+    page.get_by_text(re.compile(r"^(정상적으로 )?(저장|등록|전송)(이)?\s*(되었습니다|완료되었습니다)\.?$")).first.wait_for(
+        state="visible", timeout=10000)
+
+
+class Registration:
+    def __init__(self):
+        self.key = secrets.token_urlsafe(18)
+        self.pending = queue.Queue(maxsize=1)
+        self.lock = threading.Lock()
+        self.state = None
+        self.ready = False
+        self.error = ""
+        self.submitted = set()
+
+    def authenticate(self, value):
+        return hmac.compare_digest(value.encode("utf-8"), self.key.encode("ascii"))
+
+    def enqueue(self, fields, image):
+        with self.lock:
+            if not self.ready:
+                raise ValueError(self.error or "PC의 올바로 연결 브라우저가 아직 준비되지 않았습니다.")
+            if self.state and self.state["status"] in ("queued", "running"):
+                raise ValueError("앞선 등록 요청을 처리 중입니다.")
+            digest = hashlib.sha256(image).digest()
+            if digest in self.submitted:
+                raise ValueError("이 사진은 이미 저장을 시도했습니다. 올바로 목록에서 먼저 확인하세요.")
+            self.state = {"id": secrets.token_hex(12), "status": "queued", "message": "등록 요청을 받았습니다.",
+                          "save_started": False}
+            self.pending.put_nowait((self.state, fields, image, digest))
+            return dict(self.state)
+
+    def snapshot(self, identifier):
+        with self.lock:
+            return dict(self.state) if self.state and self.state["id"] == identifier else None
+
+    def run(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            directory = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AllbaroHelper" / "chrome-profile"
+            with sync_playwright() as browser:
+                context = browser.chromium.launch_persistent_context(str(directory), channel="chrome", headless=False)
+                context.set_default_timeout(6000)
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(LOGIN, wait_until="domcontentloaded", timeout=30000)
+                self.ready = True
+                while context.pages:
+                    try:
+                        state, fields, image, digest = self.pending.get(timeout=0.35)
+                    except queue.Empty:
+                        if context.pages:
+                            context.pages[0].wait_for_timeout(100)
+                        continue
+                    with self.lock:
+                        state.update(status="running", message="올바로에서 입력과 첨부를 진행 중입니다.")
+                    try:
+                        submit(context, fields, image, state)
+                        outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
+                    except Exception as error:
+                        if state["save_started"]:
+                            outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
+                        else:
+                            note = str(error) if isinstance(error, ValueError) else "PC의 올바로 입력 화면과 로그인 상태를 확인하세요."
+                            outcome = ("stopped", note)
+                    with self.lock:
+                        if state["save_started"]:
+                            self.submitted.add(digest)
+                        state.update(status=outcome[0], message=outcome[1])
+                    del image
+        except ImportError:
+            self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
+        except Exception:
+            self.error = "PC의 Chrome 연결 브라우저를 열지 못했습니다. Chrome을 확인하고 등록 서버를 다시 시작하세요."
+        finally:
+            self.ready = False
+            if self.error:
+                print(self.error, flush=True)
