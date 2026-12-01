@@ -116,6 +116,58 @@ def recognize(image, endpoint):
     return extract(raw)
 
 
+
+class Sessions:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = {}
+        self.workers = []
+        self.closed = False
+        self.login_times = []
+
+    def get(self, token):
+        with self.lock:
+            entry = self.items.get(token)
+            if not self.closed and entry and not entry.stop.is_set():
+                entry.last_used = time.monotonic()
+                return entry
+            return None
+
+    def login(self, token, username, password):
+        with self.lock:
+            now = time.monotonic()
+            self.items = {key: entry for key, entry in self.items.items() if not entry.stop.is_set()}
+            self.workers = [worker for worker in self.workers if worker.is_alive()]
+            self.login_times = [value for value in self.login_times if now - value < 60]
+            if self.closed or len(self.login_times) >= 6:
+                raise ValueError("로그인 요청이 많거나 서버를 업데이트 중입니다. 잠시 뒤 다시 시도하세요.")
+            entry = self.items.get(token)
+            if entry:
+                entry.last_used = now
+                state = entry.enqueue_login(username, password)
+            else:
+                if len(self.workers) >= 3:
+                    raise ValueError("올바로 브라우저 세션이 모두 사용 중입니다. 잠시 뒤 다시 시도하세요.")
+                token = secrets.token_urlsafe(32)
+                entry = Registration()
+                state = entry.enqueue_login(username, password, starting=True)
+                self.items[token] = entry
+                worker = threading.Thread(target=entry.run, daemon=True)
+                worker.start()
+                self.workers.append(worker)
+            self.login_times.append(now)
+            return token, state
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for entry in self.items.values():
+                entry.stop.set()
+            workers = list(self.workers)
+        for worker in workers:
+            worker.join(timeout=15)
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -153,81 +205,27 @@ class Handler(BaseHTTPRequestHandler):
                 and self.headers.get("X-Forwarded-Proto") == "https"
                 and (self.command == "GET" or self.headers.get("Origin") == f"https://{host}"))
 
-    def paired(self):
+    def session_token(self):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
         except CookieError:
-            return False
-        value = cookie.get("allbaro_device")
-        return bool(value and self.server.registration.authenticate(value.value))
+            return ""
+        item = cookie.get("allbaro_session")
+        return item.value if item else ""
 
     def registration_access(self):
-        registry = self.server.registration
-        if registry is None:
+        if not self.server.registration:
             self.respond(503, {"error": "PC에서 자동 업데이트 서버를 시작하세요."})
-        elif self.local_registration() or (self.remote_registration() and self.paired()):
-            return registry
-        else:
-            self.respond(403, {"error": "먼저 PC에서 이 브라우저 연결을 승인하세요."})
+            return None
+        if self.local_registration() or self.remote_registration():
+            registry = self.server.registration.get(self.session_token())
+            if registry:
+                return registry
+        self.respond(403, {"error": "올바로에 먼저 로그인하세요."})
         return None
 
-    def pairing(self):
-        registry = self.server.registration
-        local = self.local_registration()
-        remote = self.remote_registration()
-        if not registry or not (local or remote):
-            self.respond(403, {"error": "PC 로컬 화면 또는 DDNS HTTPS 주소에서 연결하세요."})
-            return
-        route = self.path
-        if route == "/api/device" and self.command == "GET":
-            self.respond(200, {"local": local, "paired": local or self.paired()})
-            return
-        if self.command != "POST" or self.headers.get("Content-Length") != "0":
-            self.respond(405, {"error": "브라우저 연결 요청을 확인하세요."})
-            return
-        with self.server.device_lock:
-            pending = self.server.devices
-            now = time.monotonic()
-            for ticket, item in list(pending.items()):
-                if item["expires"] <= now:
-                    del pending[ticket]
-            if route == "/api/device/request" and remote and len(pending) < 12:
-                ticket = secrets.token_urlsafe(24)
-                used = {item["number"] for item in pending.values()}
-                number = f"{secrets.randbelow(1000000):06d}"
-                while number in used:
-                    number = f"{secrets.randbelow(1000000):06d}"
-                pending[ticket] = {"number": number, "expires": now + 180, "approved": False}
-                self.respond(202, {"ticket": ticket, "number": number})
-                return
-            if route == "/api/device/list" and local:
-                self.respond(200, {"requests": [item["number"] for item in pending.values() if not item["approved"]]})
-                return
-            if route.startswith("/api/device/approve/") and local:
-                number = route.rsplit("/", 1)[-1]
-                for item in pending.values():
-                    if item["number"] == number and not item["approved"]:
-                        item["approved"] = True
-                        self.respond(200, {"approved": True})
-                        return
-            if route.startswith("/api/device/finish/") and remote:
-                ticket = route.rsplit("/", 1)[-1]
-                item = pending.get(ticket)
-                if item:
-                    if item["approved"]:
-                        del pending[ticket]
-                        cookie = f"allbaro_device={registry.key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000"
-                        self.respond(200, {"paired": True}, cookie=cookie)
-                    else:
-                        self.respond(202, {"paired": False})
-                    return
-        self.respond(400, {"error": "연결 요청이 없거나 만료됐습니다. 다시 연결하세요."})
-
     def do_GET(self):
-        if self.path == "/api/device":
-            self.pairing()
-            return
         if self.path.startswith("/api/registration/"):
             registry = self.registration_access()
             if registry:
@@ -266,15 +264,12 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(202, state)
 
     def submit_login(self):
-        registry = self.registration_access()
-        if not registry:
+        sessions = self.server.registration
+        if not sessions:
+            self.respond(503, {"error": "PC에서 자동 업데이트 서버를 시작하세요."})
             return
-        host = self.headers.get("Host", "")
-        origin = self.headers.get("Origin", "")
-        loopback = self.client_address[0] in ("127.0.0.1", "::1")
-        local = loopback and host == f"127.0.0.1:{self.server.server_port}" and origin == f"http://{host}"
-        secure = loopback and self.headers.get("X-Forwarded-Proto") == "https" and origin == f"https://{host}"
-        if not (local or secure):
+        local = self.local_registration()
+        if not (local or self.remote_registration()):
             self.respond(403, {"error": "PC의 로컬 주소 또는 Caddy의 HTTPS 주소에서 로그인하세요."})
             return
         size = self.headers.get("Content-Length", "")
@@ -289,16 +284,16 @@ class Handler(BaseHTTPRequestHandler):
                 0 < len(username) <= 128 and 0 < len(password) <= 256
             ):
                 raise ValueError("아이디와 비밀번호를 입력하세요.")
-            state = registry.enqueue_login(username, password)
+            token, state = sessions.login(self.session_token(), username, password)
         except (ValueError, TypeError, KeyError) as error:
             self.respond(400, {"error": str(error) if isinstance(error, ValueError) else "로그인 요청을 읽지 못했습니다."})
             return
-        self.respond(202, state)
+        cookie = f"allbaro_session={token}; Path=/; HttpOnly; SameSite=Strict"
+        if not local:
+            cookie += "; Secure"
+        self.respond(202, state, cookie=cookie)
 
     def do_POST(self):
-        if self.path.startswith("/api/device/"):
-            self.pairing()
-            return
         if self.path == "/api/login":
             self.submit_login()
             return
@@ -342,26 +337,19 @@ def main():
     args = parser.parse_args()
     if args.auto_update and not args.register:
         parser.error("--auto-update requires --register")
-    address = "0.0.0.0" if args.lan else "127.0.0.1"
+    address = "0.0.0.0" if args.lan and not args.register else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), Handler) as server:
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
-        server.registration = Registration() if args.register else None
-        server.devices = {}
-        server.device_lock = threading.Lock()
+        server.registration = Sessions() if args.register else None
         stop = threading.Event()
         server.restart_requested = False
-        worker = None
-        if server.registration:
-            print(f"휴대폰 연결 승인: http://127.0.0.1:{args.port}/", flush=True)
-            worker = threading.Thread(target=server.registration.run, daemon=True)
-            worker.start()
         updater = None
         if args.auto_update:
             updater = threading.Thread(target=autoupdate.monitor, args=(server, stop), daemon=True)
             updater.start()
         print(f"PC: http://127.0.0.1:{args.port}/")
-        if args.lan:
+        if args.lan and not args.register:
             print(f"iPhone (같은 Wi-Fi): http://PC의-IPv4주소:{args.port}/")
         print(f"KoboldCpp: {server.kobold_endpoint}", flush=True)
         try:
@@ -371,9 +359,7 @@ def main():
         finally:
             stop.set()
             if server.registration:
-                server.registration.stop.set()
-            if worker:
-                worker.join(timeout=45)
+                server.registration.close()
             if updater:
                 updater.join(timeout=3)
         return autoupdate.RESTART if server.restart_requested else 0

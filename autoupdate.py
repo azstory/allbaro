@@ -1,4 +1,5 @@
 """Fast-forward the checkout and request a graceful restart when idle."""
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
 import sys
@@ -36,8 +37,11 @@ def monitor(server, stop):
                 continue
             registry = server.registration
             try:
-                with registry.lock:
-                    if registry.state and registry.state["status"] in ("queued", "running"):
+                with registry.lock, ExitStack() as locks:
+                    entries = list(registry.items.values())
+                    for entry in entries:
+                        locks.enter_context(entry.lock)
+                    if any(entry.state and entry.state["status"] in ("queued", "running") for entry in entries):
                         delay = 30
                         continue
                     if stop.is_set():
@@ -46,8 +50,10 @@ def monitor(server, stop):
                     if merge.returncode:
                         print("자동 업데이트를 적용하지 못했습니다. 기존 버전으로 계속 실행합니다.", flush=True)
                         continue
-                    registry.ready = False
-                    registry.stop.set()
+                    registry.closed = True
+                    for entry in entries:
+                        entry.ready = False
+                        entry.stop.set()
                     server.restart_requested = True
                 print("GitHub 업데이트 적용 완료. 올바로 서버를 다시 시작합니다.", flush=True)
                 server.shutdown()

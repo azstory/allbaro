@@ -1,12 +1,11 @@
 import datetime
 import hashlib
-import hmac
-import os
-from pathlib import Path
 import queue
 import re
 import secrets
 import threading
+import tempfile
+import time
 
 LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
 SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
@@ -235,7 +234,8 @@ def login(context, credentials):
 
 class Registration:
     def __init__(self):
-        self.key = os.environ.get("ALLBARO_REGISTRATION_KEY") or secrets.token_urlsafe(18)
+        self.last_used = time.monotonic()
+        self.signed_in = False
         self.stop = threading.Event()
         self.pending = queue.Queue(maxsize=1)
         self.lock = threading.Lock()
@@ -244,11 +244,10 @@ class Registration:
         self.error = ""
         self.submitted = set()
 
-    def authenticate(self, value):
-        return hmac.compare_digest(value.encode("utf-8"), self.key.encode("ascii"))
-
     def enqueue(self, fields, image):
         with self.lock:
+            if not self.signed_in:
+                raise ValueError("올바로에 먼저 로그인하세요.")
             if not self.ready:
                 raise ValueError(self.error or "PC의 올바로 연결 브라우저가 아직 준비되지 않았습니다.")
             if self.state and self.state["status"] in ("queued", "running"):
@@ -261,9 +260,9 @@ class Registration:
             self.pending.put_nowait(("register", self.state, fields, image, digest))
             return dict(self.state)
 
-    def enqueue_login(self, username, password):
+    def enqueue_login(self, username, password, starting=False):
         with self.lock:
-            if not self.ready:
+            if not self.ready and not starting:
                 raise ValueError(self.error or "PC의 전용 Chrome이 아직 준비되지 않았습니다.")
             if self.state and self.state["status"] in ("queued", "running"):
                 raise ValueError("앞선 요청을 처리 중입니다.")
@@ -278,6 +277,9 @@ class Registration:
 
     def run_jobs(self, context):
         while not self.stop.is_set() and context.pages:
+            if time.monotonic() - self.last_used > 1800:
+                self.stop.set()
+                break
             try:
                 kind, state, fields, image, digest = self.pending.get(timeout=0.35)
             except queue.Empty:
@@ -299,6 +301,8 @@ class Registration:
                     note = str(error) if isinstance(error, ValueError) else "PC의 올바로 입력 화면과 로그인 상태를 확인하세요."
                     outcome = ("stopped", note)
             with self.lock:
+                if kind == "login":
+                    self.signed_in = outcome[0] == "signed_in"
                 if state["save_started"]:
                     self.submitted.add(digest)
                 state.update(status=outcome[0], message=outcome[1])
@@ -310,11 +314,13 @@ class Registration:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
+            self.stop.set()
             self.error = "PC에서 Python Playwright를 설치한 뒤 등록 서버를 다시 시작하세요."
             print(self.error, flush=True)
             return
 
-        directory = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AllbaroHelper" / "chrome-profile"
+        profile = tempfile.TemporaryDirectory(prefix="allbaro-session-")
+        directory = profile.name
         try:
             with sync_playwright() as browser:
                 for attempt in range(3):
@@ -322,6 +328,7 @@ class Registration:
                         return
                     context = None
                     try:
+                        self.signed_in = False
                         context = browser.chromium.launch_persistent_context(
                             str(directory), channel="chrome", headless=False)
                         context.set_default_timeout(6000)
@@ -365,5 +372,11 @@ class Registration:
         except Exception as error:
             self.error = f"Chrome 연결을 준비하지 못했습니다 ({type(error).__name__})."
         finally:
+            self.stop.set()
+            self.signed_in = False
+            try:
+                profile.cleanup()
+            except OSError:
+                pass
             if self.error and not self.stop.is_set():
                 print(self.error, flush=True)

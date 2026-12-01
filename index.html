@@ -29,11 +29,6 @@
   <h1>올바로 계량증명서 입력</h1>
   <section>
     <h2>올바로 로그인</h2>
-    <div id="device-panel" hidden>
-      <p id="device-status" role="status"></p>
-      <button id="device-action" type="button">이 기기 연결</button>
-      <div id="device-requests"></div>
-    </div>
     <form id="allbaro-login" autocomplete="off">
       <div class="fields">
         <label>올바로 아이디 <input id="allbaro-user" type="text" required maxlength="128" autocapitalize="none" autocomplete="off"></label>
@@ -233,76 +228,6 @@ async function copy(textarea) {
     return document.execCommand("copy");
   }
 }
-
-const devicePanel = el("device-panel");
-const deviceStatus = el("device-status");
-const deviceAction = el("device-action");
-const deviceRequests = el("device-requests");
-let localDevice = false;
-async function deviceRequest(path, method = "POST") {
-  const response = await fetch("./api/device" + path, {method, cache:"no-store", redirect:"error"});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "기기 연결 상태를 확인할 수 없습니다.");
-  return result;
-}
-async function showDevice() {
-  try {
-    const state = await deviceRequest("", "GET");
-    localDevice = state.local;
-    devicePanel.hidden = !state.local && state.paired;
-    deviceAction.textContent = state.local ? "휴대폰 연결 요청 보기" : "이 기기 연결";
-    deviceStatus.textContent = state.local ? "휴대폰에서 연결을 요청한 뒤 같은 번호를 여기서 승인하세요." :
-      "처음 한 번 PC에서 이 브라우저를 승인하면 로그인할 수 있습니다.";
-  } catch {
-    devicePanel.hidden = false;
-    deviceAction.hidden = true;
-    deviceStatus.textContent = "PC에서 올바로 자동 업데이트 서버를 켜고 다시 열어주세요.";
-  }
-}
-deviceAction.addEventListener("click", async () => {
-  deviceAction.disabled = true;
-  deviceRequests.replaceChildren();
-  try {
-    if (localDevice) {
-      const {requests} = await deviceRequest("/list");
-      deviceStatus.textContent = requests.length ? "휴대폰 화면과 같은 번호를 승인하세요." : "대기 중인 요청이 없습니다.";
-      for (const number of requests) {
-        const approve = document.createElement("button");
-        approve.type = "button";
-        approve.textContent = number + " 승인";
-        approve.addEventListener("click", async () => {
-          approve.disabled = true;
-          try {
-            await deviceRequest("/approve/" + encodeURIComponent(number));
-            deviceStatus.textContent = "승인했습니다. 휴대폰 화면에서 이어서 로그인하세요.";
-            approve.remove();
-          } catch (error) {
-            deviceStatus.textContent = error.message;
-          }
-        });
-        deviceRequests.appendChild(approve);
-      }
-      return;
-    }
-    const {ticket, number} = await deviceRequest("/request");
-    deviceStatus.textContent = "PC에서 http://127.0.0.1:8790/ 을 열고 " + number + " 요청을 승인하세요.";
-    for (let attempt = 0; attempt < 85; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      const result = await deviceRequest("/finish/" + encodeURIComponent(ticket));
-      if (result.paired) {
-        deviceStatus.textContent = "이 브라우저가 연결됐습니다. 올바로에 로그인하세요.";
-        deviceAction.hidden = true;
-        return;
-      }
-    }
-    deviceStatus.textContent = "연결 시간이 초과됐습니다. 다시 시도하세요.";
-  } catch (error) {
-    deviceStatus.textContent = error.message;
-  } finally {
-    deviceAction.disabled = false;
-  }
-});
-showDevice();
 
 el("allbaro-login").addEventListener("submit", async event => {
   event.preventDefault();
