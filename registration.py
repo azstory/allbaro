@@ -197,11 +197,15 @@ def submit(context, fields, image, state):
 LOGIN_PATH = re.compile(r"/siren/cc/li/idxCcLiIgtSirenLgn\.do(?:[?#]|$)", re.I)
 
 
-def login(context, credentials):
-    def signed_in(page):
-        return ((SITE.match(page.url) and LIST.search(page.url)) or
-                (SITE.match(page.url) and page.get_by_text("로그아웃", exact=True).first.is_visible()))
+def signed_in(page):
+    if not SITE.match(page.url) or LOGIN_PATH.search(page.url):
+        return False
+    logout = page.get_by_text("로그아웃", exact=True).or_(
+        page.get_by_role("button", name="로그아웃", exact=True))
+    return any(item.is_visible() for item in logout.all())
 
+
+def login(context, credentials):
     if any(signed_in(page) for page in context.pages):
         return
     entry = next((page for page in context.pages if SITE.match(page.url) and LOGIN_PATH.search(page.url)), None)
@@ -221,7 +225,7 @@ def login(context, credentials):
         account.fill(credentials["username"])
         password.fill(credentials["password"])
         submit_button.click()
-        for _ in range(40):
+        for _ in range(60):
             if any(signed_in(page) for page in context.pages):
                 return
             entry.wait_for_timeout(250)
@@ -278,6 +282,7 @@ class Registration:
             return dict(self.state) if self.state and self.state["id"] == identifier else None
 
     def run_jobs(self, context):
+        next_check = 0
         while not self.stop.is_set() and context.pages:
             if time.monotonic() - self.last_used > 1800:
                 self.stop.set()
@@ -286,6 +291,14 @@ class Registration:
                 kind, state, fields, image, digest = self.pending.get(timeout=0.35)
             except queue.Empty:
                 context.cookies()
+                now = time.monotonic()
+                if self.signed_in and now >= next_check:
+                    next_check = now + 5
+                    portal = [page for page in context.pages if SITE.match(page.url)]
+                    if not portal or (all(LOGIN_PATH.search(page.url) for page in portal)
+                                      and not any(signed_in(page) for page in portal)):
+                        with self.lock:
+                            self.signed_in = False
                 continue
             with self.lock:
                 state.update(status="running", message="올바로 로그인 중입니다." if kind == "login" else "올바로에서 입력과 첨부를 진행 중입니다.")
