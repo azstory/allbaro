@@ -114,6 +114,11 @@
         <button type="button" id="save-draft">등록 파일 받기</button>
       </div>
       <p id="registration-status" role="status"></p>
+    <details id="weight-details" hidden>
+      <summary>숫자 OCR 판독 내용</summary>
+      <p id="weight-diagnostic" role="status"></p>
+      <textarea id="weight-ocr-text" rows="6" readonly aria-label="OCR 판독 원문"></textarea>
+    </details>
     <p id="evidence" hidden></p>
     <p id="status" role="status">사진은 이 PC의 로컬 AI에서 읽습니다.</p>
     <details id="text-help" hidden>
@@ -280,14 +285,28 @@ function weightFromOCR(scans) {
   return {gross:String(candidates[0].value), time:candidates[0].time};
 }
 
-async function numericOCR(photo, signal) {
+function ocrRows(blocks) {
+  const rows = [];
+  const boxes = (blocks || []).flatMap(block => (block.paragraphs || []).flatMap(paragraph =>
+    (paragraph.lines || []).flatMap(line => line.words || [])));
+  for (const word of boxes.sort((a, b) => a.bbox.y0 - b.bbox.y0)) {
+    const {x0, y0, y1} = word.bbox;
+    const center = (y0 + y1) / 2;
+    const row = rows.find(item => Math.abs(item.center - center) < Math.max(item.height, y1 - y0) * 0.7);
+    if (row) row.words.push({left:x0, text:word.text});
+    else rows.push({center, height:y1-y0, words:[{left:x0, text:word.text}]});
+  }
+  return rows.map(row => row.words.sort((a,b) => a.left-b.left).map(word => word.text).join(" ")).join("\n");
+}
+
+async function numericOCR(photo, signal, report) {
   const assets = new URL("./ocr/", location.href);
   if (!window.Tesseract) {
     await new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = new URL("tesseract.min.js", assets).href;
       script.onload = resolve;
-      script.onerror = reject;
+      script.onerror = () => reject(new Error("OCR 스크립트 로드 실패"));
       document.head.appendChild(script);
     });
   }
@@ -302,7 +321,7 @@ async function numericOCR(photo, signal) {
   try {
     const checked = new Map();
     const passes = [
-      {mode:"11"},
+      {mode:"11", region:[0, 0, 1, 1]},
       {mode:"6"},
       {mode:"11", region:[0.10, 0.25, 0.88, 0.53]},
       {mode:"11", region:[0.05, 0.40, 0.89, 0.39]}
@@ -312,9 +331,17 @@ async function numericOCR(photo, signal) {
       const source = region ? await cropWeights(photo, region, true) : photo;
       if (!source) continue;
       await worker.setParameters({tessedit_pageseg_mode:mode});
-      const {data} = await worker.recognize(source);
+      const {data} = await worker.recognize(source, {}, {text:true, blocks:true});
       if (signal.aborted) return null;
-      const found = weightFromOCR([data.text || ""]);
+      const text = data.text || "";
+      const rows = ocrRows(data.blocks);
+      report(text, rows);
+      const variants = [weightFromOCR([text]), weightFromOCR([rows])].filter(Boolean);
+      if (variants.length === 2 &&
+          (variants[0].gross !== variants[1].gross || variants[0].time !== variants[1].time)) {
+        return {conflict:true};
+      }
+      const found = variants[0];
       if (!found) continue;
       const key = found.gross + "/" + found.time;
       checked.set(key, {found, count:(checked.get(key)?.count || 0) + 1});
@@ -346,6 +373,8 @@ async function readSelectedPhoto() {
   retry.disabled = true;
   const evidence = el("evidence");
   evidence.hidden = true;
+  el("weight-details").hidden = true;
+  el("weight-ocr-text").value = "";
   showWeightStatus("계량증명서에서 총중량과 시각을 읽는 중입니다.");
   status("PC의 로컬 AI가 사진을 읽고 있습니다. 처음 실행할 때는 모델을 불러오는 시간이 걸립니다.");
   const controller = new AbortController();
@@ -371,11 +400,25 @@ async function readSelectedPhoto() {
       status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
       const ocrAbort = new AbortController();
       let ocrTimer;
+      let scanCount = 0;
+      const scanOutput = el("weight-ocr-text");
+      const diagnostic = el("weight-diagnostic");
+      el("weight-details").hidden = false;
+      diagnostic.textContent = "OCR 엔진을 불러오는 중입니다.";
       try {
-        const checked = await Promise.race([numericOCR(file, ocrAbort.signal), new Promise(resolve => {
-          ocrTimer = setTimeout(() => { ocrAbort.abort(); resolve(null); }, 75000);
+        const checked = await Promise.race([numericOCR(file, ocrAbort.signal, (text, rows) => {
+          scanCount++;
+          diagnostic.textContent = "OCR 판독 " + scanCount + "회 완료";
+          scanOutput.value += (scanOutput.value ? "\n\n" : "") + (rows || text).slice(0, 1800);
+        }), new Promise(resolve => {
+          ocrTimer = setTimeout(() => { ocrAbort.abort(); resolve({timedOut:true}); }, 75000);
         })]);
-        if (checked?.conflict) {
+        if (checked?.timedOut) {
+          diagnostic.textContent = "OCR 시간 초과 · " + scanCount + "회 판독";
+        } else if (!checked) {
+          diagnostic.textContent = scanCount ? "OCR에서 글자를 읽었지만 중량과 시각 검산을 통과하지 못했습니다." :
+            "숫자 OCR이 텍스트를 반환하지 않았습니다.";
+        } else if (checked.conflict) {
           result.note = "OCR 결과끼리 총중량 또는 시각이 달랐습니다. 원본을 보고 직접 입력하세요.";
           result.weightConflict = true;
         } else if (checked) {
@@ -386,8 +429,8 @@ async function readSelectedPhoto() {
           }
           result.note = "숫자 OCR에서 총중량·공차중량·실중량을 검산했습니다.";
         }
-      } catch {
-        // Vision crop retry remains available when OCR assets are unavailable.
+      } catch (error) {
+        diagnostic.textContent = "숫자 OCR 실행 실패 · " + String(error?.message || error).slice(0, 150);
       } finally {
         clearTimeout(ocrTimer);
       }
