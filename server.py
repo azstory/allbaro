@@ -27,6 +27,10 @@ netKg는 실중량, deductionKg는 명시된 감량 kg다. 값의 단위가 다�
 날짜, 번호, kg, 시각을 추측하지 말고 애매한 값은 null로 반환한다. 인수일자를 만들지 않는다.
 1차/2차 양식에서만 first와 second를 작성한다. 총중량/공차중량 양식에서는 first와 second를 null로 둔다."""
 def kg(value):
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d{1,3}(?:[,\u00a0 ]\d{3})+|\d{1,8})\s*(?:kg)?\s*", value, re.I)
+        if match:
+            value = int(re.sub(r"[, \u00a0]", "", match[1]))
     return value if type(value) is int and 0 <= value <= 10_000_000 else None
 
 
@@ -35,8 +39,10 @@ def weighing(row):
         return None
     weight = kg(row.get("kg"))
     time = row.get("time")
-    if weight and isinstance(time, str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time):
-        return weight, time
+    if weight and isinstance(time, str):
+        stamp = re.fullmatch(r"\s*([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)\s*", time)
+        if stamp:
+            return weight, f"{int(stamp[1]):02d}:{stamp[2]}"
     return None
 
 
@@ -61,10 +67,14 @@ def extract(raw):
     tare = kg(tare_data.get("kg")) if isinstance(tare_data, dict) else None
     label = "총중량"
     if not gross:
-        first, second = (weighing(raw.get(key)) for key in ("first", "second"))
-        if first and second and first[0] != second[0]:
-            gross, lighter, label = (first, second, "1차 중량") if first[0] > second[0] else (second, first, "2차 중량")
-            tare = lighter[0]
+        first, second = (raw.get(key) for key in ("first", "second"))
+        if isinstance(first, dict) and isinstance(second, dict):
+            first_kg, second_kg = kg(first.get("kg")), kg(second.get("kg"))
+            if first_kg and second_kg and first_kg != second_kg:
+                if first_kg > second_kg:
+                    gross, tare, label = weighing(first), second_kg, "1차 중량"
+                else:
+                    gross, tare, label = weighing(second), first_kg, "2차 중량"
 
     if gross:
         net = kg(raw.get("netKg"))
@@ -77,26 +87,26 @@ def extract(raw):
             fields["gross"] = str(gross[0])
             fields["time"] = gross[1]
             note = f"AI가 읽은 줄 · {label} {gross[0]:,} kg / {gross[1]}"
-    return {"fields": fields, "note": note}
+    return {"fields": fields, "note": note or "총중량과 같은 줄의 시각을 확인하지 못했습니다."}
 
 
 JSON_EXAMPLE = '{"date":null,"vehicle":null,"gross":null,"tare":null,"first":{"kg":null,"time":null},"second":null,"netKg":null,"deductionKg":null}'
 
 
-def recognize(image, endpoint):
+def read_model(image, endpoint, prompt, timeout):
     mime = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
     encoded = base64.b64encode(image).decode("ascii")
     payload = {
         "model": "koboldcpp", "stream": False, "temperature": 0, "max_tokens": 768,
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT + "\nJSON 객체 하나만 반환한다. 형식: " + JSON_EXAMPLE},
+            {"type": "text", "text": prompt + "\nJSON 객체 하나만 반환한다. 형식: " + JSON_EXAMPLE},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
         ]}],
     }
     request = Request(endpoint + "/v1/chat/completions", json.dumps(payload).encode(),
                       {"Content-Type": "application/json"})
     try:
-        with LOCAL_HTTP.open(request, timeout=165) as response:
+        with LOCAL_HTTP.open(request, timeout=timeout) as response:
             answer = json.load(response)
     except HTTPError as error:
         raise ValueError(f"KoboldCpp 응답 오류 ({error.code}). Qwen3-VL 본체와 Vision mmproj가 함께 로드됐는지 확인하세요.") from error
@@ -115,6 +125,36 @@ def recognize(image, endpoint):
         raise ValueError("KoboldCpp가 계량정보를 JSON으로 반환하지 못했습니다. 사진을 다시 읽거나 값을 직접 입력하세요.") from error
     return extract(raw)
 
+
+
+WEIGHTS_PROMPT = """계량증명서 표의 중량 부분만 자세히 읽는다. 제목이나 아래 주소는 무시한다.
+총중량 줄의 숫자 kg와 같은 줄의 시각만 gross에 기록한다. 공차중량의 kg는 tare에 기록한다.
+'1차 중량'과 '2차 중량'으로 표기되어 있으면 해당 줄을 first, second로 기록하고 gross, tare는 null.
+실중량은 netKg, 감량의 kg 수치는 deductionKg에 넣는다. 출고/입고는 숫자나 시각이 아니다.
+필요한 중량을 계산하거나 추측하지 말고, 사진에 적힌 값을 각각 그대로 옮긴다.
+중량은 쉼표 없는 kg 정수로, 시각은 HH:MM으로 기입한다. 날짜와 차량번호는 null로 둔다.
+판독하기 어려운 값은 null로 둔다."""
+
+
+def recognize(image, endpoint):
+    started = time.monotonic()
+    result = read_model(image, endpoint, PROMPT, 115)
+    if "gross" in result["fields"]:
+        return result
+    remaining = 160 - (time.monotonic() - started)
+    if remaining <= 1:
+        return result
+    try:
+        retry = read_model(image, endpoint, WEIGHTS_PROMPT, remaining)
+    except ValueError:
+        return result
+    if "gross" in retry["fields"] and "time" in retry["fields"]:
+        for key in ("gross", "time"):
+            result["fields"][key] = retry["fields"][key]
+        result["note"] = "중량표 재판독 · " + retry["note"]
+    else:
+        result["note"] = "중량표 재판독 후에도 확인하지 못했습니다. " + retry["note"]
+    return result
 
 
 class Sessions:
