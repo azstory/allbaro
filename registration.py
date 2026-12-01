@@ -120,8 +120,10 @@ def choose_manifest(page, fields, vehicle):
         raise ValueError("다른 인계서가 선택돼 있습니다.")
     controls[index].check()
     button(page, "선택").click()
-    if number.input_value().strip() != records[index]["number"].strip():
+    selected = records[index]["number"].strip()
+    if number.input_value().strip() != selected:
         raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
+    return selected
 
 
 def find_form(context):
@@ -173,7 +175,7 @@ def submit(context, fields, image, state):
                            lambda code, name: plate(name) == vehicle or
                            (len(vehicle) == 4 and plate(name).endswith(vehicle)), "차량번호")
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
-    choose_manifest(page, fields, plate(chosen))
+    state["manifest_number"] = choose_manifest(page, fields, plate(chosen))
     png = image.startswith(b"\x89PNG")
     filename = "allbaro-" + state["id"][:12] + (".png" if png else ".jpg")
     payload = {"name": filename, "mimeType": "image/png" if png else "image/jpeg", "buffer": image}
