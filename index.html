@@ -42,6 +42,10 @@
   [hidden]{display:none!important}
   @media(max-width:480px){.transfer-header{padding:14px}.transfer-body{padding:0 14px 14px}
     .transfer-row{grid-template-columns:minmax(0,1fr);gap:4px}.measure-time{grid-template-columns:1fr 1fr}}
+  .connection-status{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .connection-status span{padding:5px 9px;border-radius:6px;background:#edf2f7;color:#334a5d;font-size:.875rem;font-weight:600}
+  .connection-status .confirmed{background:#e3f3ea;color:#155b37}
+  .connection-status .unavailable{background:#fff1db;color:#724b08}
 </style>
 </head>
 <body>
@@ -49,6 +53,10 @@
   <h1>올바로 계량증명서 입력</h1>
   <section>
     <h2>올바로 로그인</h2>
+    <div class="connection-status" aria-label="접속 상태">
+      <span id="server-connection">도우미 서버 확인 중</span>
+      <span id="portal-connection">올바로 로그인 확인 중</span>
+    </div>
     <form id="allbaro-login" autocomplete="off">
       <div class="fields">
         <label>올바로 아이디 <input id="allbaro-user" type="text" required maxlength="128" autocapitalize="none" autocomplete="off"></label>
@@ -286,6 +294,47 @@ async function copy(textarea) {
   }
 }
 
+
+const serverConnection = el("server-connection");
+const portalConnection = el("portal-connection");
+let checkingConnection = false;
+
+function showConnection(element, message, state) {
+  element.textContent = message;
+  element.className = state || "";
+}
+
+async function refreshConnection() {
+  if (checkingConnection || document.hidden) return;
+  checkingConnection = true;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const response = await fetch("./api/session-status", {cache:"no-store", signal:abort.signal});
+    if (!response.ok) {
+      showConnection(serverConnection, "도우미 서버 연결 확인 불가", "unavailable");
+      showConnection(portalConnection, "올바로 상태 확인 불가", "unavailable");
+      return;
+    }
+    const {login} = await response.json();
+    showConnection(serverConnection, "도우미 서버 연결됨", "confirmed");
+    const labels = {disabled:"자동 등록 서버 꺼짐", required:"올바로 로그인 필요",
+      pending:"올바로 로그인 진행 중", confirmed:"올바로 로그인 확인됨", unconfirmed:"올바로 로그인 확인 실패"};
+    showConnection(portalConnection, labels[login] || "올바로 상태 확인 불가",
+      login === "confirmed" ? "confirmed" : login === "pending" ? "" : "unavailable");
+  } catch {
+    showConnection(serverConnection, "도우미 서버 연결 안 됨", "unavailable");
+    showConnection(portalConnection, "올바로 상태 확인 불가", "");
+  } finally {
+    clearTimeout(timer);
+    checkingConnection = false;
+  }
+}
+refreshConnection();
+setInterval(refreshConnection, 10000);
+document.addEventListener("visibilitychange", refreshConnection);
+window.addEventListener("online", refreshConnection);
+
 el("allbaro-login").addEventListener("submit", async event => {
   event.preventDefault();
   const button = el("login-button");
@@ -320,6 +369,7 @@ el("allbaro-login").addEventListener("submit", async event => {
     display.textContent = "로그인 상태를 받지 못했습니다. PC 전용 Chrome에서 확인하세요.";
   } finally {
     button.disabled = false;
+    refreshConnection();
   }
 });
 
