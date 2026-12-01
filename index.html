@@ -231,6 +231,72 @@ async function cropWeights(photo) {
   return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.94));
 }
 
+
+function weightFromOCR(scans) {
+  const timed = new Map();
+  const untimed = new Set();
+  const amount = String.raw`(\d{1,3}(?:[,. ]\d{3})+|\d{3,8})`;
+  const unit = String.raw`[ \t]*k[gadq]\b`;
+  const weight = new RegExp(amount + unit, "gi");
+  const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + unit, "gi");
+  const kg = value => Number(value.replace(/[,. ]/g, ""));
+  for (const scan of scans) {
+    const raw = scan.normalize("NFKC");
+    const pairs = [...raw.matchAll(pair)];
+    for (const match of pairs) {
+      const value = kg(match[3]);
+      const time = match[1].padStart(2, "0") + ":" + match[2];
+      if (value > 0 && value <= 10000000) timed.set(time + "/" + value, {value, time});
+    }
+    for (const match of raw.matchAll(weight)) {
+      if (!pairs.some(item => match.index >= item.index && match.index < item.index + item[0].length)) {
+        untimed.add(kg(match[1]));
+      }
+    }
+  }
+  const candidates = [...timed.values()].filter(gross =>
+    [...timed.values()].some(tare => tare.value < gross.value && tare.time !== gross.time &&
+      untimed.has(gross.value - tare.value)));
+  if (candidates.length !== 1) return null;
+  return {gross:String(candidates[0].value), time:candidates[0].time};
+}
+
+async function numericOCR(photo, signal) {
+  const assets = new URL("./ocr/", location.href);
+  if (!window.Tesseract) {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = new URL("tesseract.min.js", assets).href;
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+  }
+  if (signal.aborted) return null;
+  const worker = await window.Tesseract.createWorker("eng", 1, {
+    workerPath:new URL("worker.min.js", assets).href,
+    corePath:new URL("tesseract-core-lstm.js", assets).href,
+    langPath:assets.href,
+    workerBlobURL:false,
+    cacheMethod:"none"
+  });
+  try {
+    const scans = [];
+    if (signal.aborted) return null;
+    for (const mode of ["11", "6"]) {
+      await worker.setParameters({tessedit_pageseg_mode:mode});
+      const {data} = await worker.recognize(photo);
+      if (signal.aborted) return null;
+      scans.push(data.text || "");
+      const checked = weightFromOCR(scans);
+      if (checked) return checked;
+    }
+    return null;
+  } finally {
+    await worker.terminate();
+  }
+}
+
 async function readSelectedPhoto() {
   const file = el("photo").files[0];
   if (!file) return;
@@ -246,7 +312,7 @@ async function readSelectedPhoto() {
   evidence.hidden = true;
   status("PC의 로컬 AI가 사진을 읽고 있습니다. 처음 실행할 때는 모델을 불러오는 시간이 걸립니다.");
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 230000);
+  const timeout = setTimeout(() => controller.abort(), 270000);
   try {
     const response = await fetch("./api/read", {
       method: "POST",
@@ -262,6 +328,28 @@ async function readSelectedPhoto() {
     const previousDate = el("date").value;
     for (const key of keys) if (result.fields[key]) el(key).value = result.fields[key];
     if (result.fields.date && (el("date").value !== previousDate || !el("received").value)) syncReceivedDate();
+    if (!result.fields.gross || !result.fields.time) {
+      status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
+      const ocrAbort = new AbortController();
+      let ocrTimer;
+      try {
+        const checked = await Promise.race([numericOCR(file, ocrAbort.signal), new Promise(resolve => {
+          ocrTimer = setTimeout(() => { ocrAbort.abort(); resolve(null); }, 45000);
+        })]);
+        if (checked) {
+          Object.assign(result.fields, checked);
+          if (!el("gross").value && !el("time").value) {
+            el("gross").value = checked.gross;
+            el("time").value = checked.time;
+          }
+          result.note = "숫자 OCR에서 총중량·공차중량·실중량을 검산했습니다.";
+        }
+      } catch {
+        // Vision crop retry remains available when OCR assets are unavailable.
+      } finally {
+        clearTimeout(ocrTimer);
+      }
+    }
     if (!result.fields.gross || !result.fields.time) {
       status("총중량과 시각이 빠져 중량표를 확대해 다시 읽는 중입니다.");
       try {
