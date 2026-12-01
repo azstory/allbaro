@@ -366,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/registration":
             self.submit_registration()
             return
-        if self.path != "/api/read":
+        if self.path not in ("/api/read", "/api/read-weights"):
             self.respond(404, {"error": "페이지를 찾을 수 없습니다."})
             return
         if self.headers.get("Content-Type") != "application/octet-stream" or self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
@@ -384,7 +384,15 @@ class Handler(BaseHTTPRequestHandler):
             if len(image) != int(size) or not image.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
                 self.respond(415, {"error": "JPG 또는 PNG 사진을 선택하세요."})
                 return
-            self.respond(200, recognize(image, self.server.kobold_endpoint))
+            endpoint = self.server.kobold_endpoint
+            if self.path == "/api/read-weights":
+                result = read_model(image, endpoint, WEIGHTS_PROMPT, 100)
+                result["fields"] = {key: value for key, value in result["fields"].items() if key in ("gross", "time")}
+            elif self.headers.get("X-Allbaro-Scan-Mode") == "full":
+                result = read_model(image, endpoint, PROMPT, 115)
+            else:
+                result = recognize(image, endpoint)
+            self.respond(200, result)
         except ValueError as error:
             self.respond(502, {"error": str(error)})
         except (OSError, TimeoutError):
