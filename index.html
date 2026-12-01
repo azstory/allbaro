@@ -22,6 +22,26 @@
   textarea{height:74px;margin-top:8px;resize:vertical;font:13px/1.4 monospace}
   #save-draft{margin-top:12px}
   summary{cursor:pointer;color:#005a9c}
+  .transfer-form{padding:0;overflow:hidden}
+  .transfer-header{padding:18px 20px;background:#eaf3fc;border-bottom:1px solid #d8e1e8}
+  .transfer-header h2,.attachment h3{margin:0}
+  .transfer-header p,.hint{margin:6px 0 0;color:#43586b}
+  .transfer-body{padding:0 20px 18px}
+  .transfer-row{display:grid;grid-template-columns:115px minmax(0,1fr);align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #e2e9ef}
+  .transfer-row>label,.transfer-row>span:first-child{font-weight:600}
+  .measure-time{display:grid;grid-template-columns:1.15fr 1fr;gap:8px;min-width:0}
+  .measure-time input{min-width:0}
+  #manifest-number{background:#f4f7fa;color:#34495b}
+  .attachment{padding:16px 0 12px}
+  .attachment input[type=file]{margin-top:8px;max-width:100%}
+  .attachment table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.88rem}
+  .attachment th,.attachment td{text-align:left;padding:8px;border-bottom:1px solid #d8e1e8;overflow-wrap:anywhere}
+  .attachment th{background:#edf3f9}
+  .transfer-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  #save-draft{margin:0;background:#e7edf3;color:#163346}
+  [hidden]{display:none!important}
+  @media(max-width:480px){.transfer-header{padding:14px}.transfer-body{padding:0 14px 14px}
+    .transfer-row{grid-template-columns:minmax(0,1fr);gap:4px}.measure-time{grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
@@ -38,26 +58,52 @@
       <p id="login-status" role="status"></p>
     </form>
   </section>
-  <section>
-    <h2>사진 읽기</h2>
-    <label>계량증명서 사진 <input id="photo" type="file" accept=".jpg,.jpeg,.png"></label>
-    <img id="preview" hidden alt="선택한 계량증명서">
-    <div class="fields">
-      <label>계량 날짜 <input id="date" type="date"></label>
-      <label>총중량 시각 <input id="time" type="time"></label>
-      <label>차량번호 <input id="vehicle" type="text"></label>
-      <label>총중량(kg) <input id="gross" type="text" inputmode="numeric"></label>
-    </div>
-    <label>처리자 인계서 인수일자 <input id="received" type="date"></label>
-    <button type="button" id="save-draft">원본 사진 포함 등록 파일 받기</button>
-    
-    <button id="retry" type="button" hidden>로컬 AI로 사진 읽기</button>
-    <details>
-      <summary>PC 로그인 세션으로 자동 등록</summary>
-      <p>사진과 입력값을 확인하고 누르면 PC의 올바로 브라우저에서 최종 저장까지 진행합니다.</p>
-      <button type="button" id="register">올바로 자동 등록</button>
+  <section class="transfer-form" aria-labelledby="transfer-title">
+    <header class="transfer-header">
+      <h2 id="transfer-title">대체전송 입력</h2>
+      <p>공인계량시설 계량정보</p>
+    </header>
+    <div class="transfer-body">
+      <div class="transfer-row">
+        <label for="date">계량일시</label>
+        <div class="measure-time">
+          <input id="date" type="date" aria-label="계량 날짜">
+          <input id="time" type="time" aria-label="총중량 계량 시각">
+        </div>
+      </div>
+      <div class="transfer-row">
+        <label for="received">인수일자</label>
+        <div><input id="received" type="date" aria-describedby="received-hint">
+          <p id="received-hint" class="hint">처리자 인계서에 표시된 인수일자</p></div>
+      </div>
+      <div class="transfer-row">
+        <label for="vehicle">차량번호</label>
+        <input id="vehicle" type="text">
+      </div>
+      <div class="transfer-row">
+        <label for="gross">총중량 (kg)</label>
+        <input id="gross" type="text" inputmode="numeric">
+      </div>
+      <div class="transfer-row">
+        <label for="manifest-number">인계서번호</label>
+        <div><input id="manifest-number" type="text" readonly placeholder="자동 등록 중 조회" aria-describedby="manifest-hint">
+          <p id="manifest-hint" class="hint">일치하는 인계서를 찾으면 여기에 표시됩니다.</p></div>
+      </div>
+      <div class="attachment">
+        <h3><label for="photo">계량증명서 첨부</label></h3>
+        <input id="photo" type="file" accept=".jpg,.jpeg,.png">
+        <table id="attachment-list" hidden>
+          <thead><tr><th scope="col">선택한 파일</th><th scope="col">크기 (KB)</th></tr></thead>
+          <tbody><tr><td id="attachment-name"></td><td id="attachment-size"></td></tr></tbody>
+        </table>
+        <img id="preview" hidden alt="선택한 계량증명서">
+      </div>
+      <div class="transfer-actions">
+        <button type="button" id="register">올바로 자동 등록</button>
+        <button id="retry" type="button" hidden>로컬 AI로 사진 읽기</button>
+        <button type="button" id="save-draft">등록 파일 받기</button>
+      </div>
       <p id="registration-status" role="status"></p>
-    </details>
     <p id="evidence" hidden></p>
     <p id="status" role="status">사진은 이 PC의 로컬 AI에서 읽습니다.</p>
     <details id="text-help" hidden>
@@ -67,6 +113,7 @@
       <textarea id="receipt-text" rows="5"></textarea>
       <button type="button" id="apply-text">텍스트에서 값 채우기</button>
     </details>
+    </div>
   </section>
   <section>
     <h2>올바로에 적용</h2>
@@ -195,7 +242,17 @@ async function readSelectedPhoto() {
   }
 }
 
+for (const key of [...keys, "received"]) {
+  el(key).addEventListener("input", () => { el("manifest-number").value = ""; });
+}
+
 el("photo").addEventListener("change", () => {
+  const attachment = el("photo").files[0];
+  el("attachment-list").hidden = !attachment;
+  el("attachment-name").textContent = attachment?.name || "";
+  el("attachment-size").textContent = attachment ? Math.ceil(attachment.size / 1024) : "";
+  el("manifest-number").value = "";
+  el("registration-status").textContent = "";
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const file = el("photo").files[0];
   const image = el("preview");
@@ -278,6 +335,7 @@ el("register").addEventListener("click", async () => {
     return;
   }
   control.disabled = true;
+  el("manifest-number").value = "";
   display.textContent = "PC에 등록을 요청하고 있습니다.";
   let sent = false;
   try {
@@ -298,6 +356,9 @@ el("register").addEventListener("click", async () => {
     const identifier = result.id;
     for (let attempt = 0; attempt < 90; attempt++) {
       display.textContent = result.message;
+      const sameForm = el("photo").files[0] === file && Object.keys(fields).every(id =>
+        el(id).value.trim().replaceAll(",", "") === fields[id]);
+      if (sameForm && typeof result.manifest_number === "string") el("manifest-number").value = result.manifest_number;
       if (!["queued", "running"].includes(result.status)) return;
       await new Promise(resolve => setTimeout(resolve, 1500));
       reply = await fetch("./api/registration/" + encodeURIComponent(identifier), {headers, cache:"no-store"});
