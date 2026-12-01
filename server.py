@@ -157,6 +157,36 @@ def recognize(image, endpoint):
     return result
 
 
+
+OCR_ASSETS = {
+    "tesseract.min.js": ("https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js", "text/javascript"),
+    "worker.min.js": ("https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js", "text/javascript"),
+    "tesseract-core-lstm.js": ("https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.js", "text/javascript"),
+    "tesseract-core-lstm.wasm": ("https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.wasm", "application/wasm"),
+    "eng.traineddata.gz": ("https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz", "application/octet-stream"),
+}
+OCR_CACHE = Path.home() / ".allbaro-ocr-v7"
+OCR_LOCK = threading.Lock()
+
+
+def ocr_asset(name):
+    url, mime = OCR_ASSETS[name]
+    cache = OCR_CACHE / name
+    with OCR_LOCK:
+        if not cache.is_file():
+            with LOCAL_HTTP.open(url, timeout=25) as response:
+                content = response.read(10 * 1024 * 1024 + 1)
+                if not content or len(content) > 10 * 1024 * 1024:
+                    raise ValueError("Invalid OCR asset")
+            magic = {"application/wasm": b"\x00asm", "application/octet-stream": b"\x1f\x8b"}.get(mime)
+            if magic and not content.startswith(magic):
+                raise ValueError("Invalid OCR asset signature")
+            OCR_CACHE.mkdir(parents=True, exist_ok=True)
+            partial = cache.with_suffix(cache.suffix + ".tmp")
+            partial.write_bytes(content)
+            partial.replace(cache)
+        return cache.read_bytes(), mime
+
 class Sessions:
     def __init__(self):
         self.lock = threading.Lock()
@@ -223,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -289,6 +319,18 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, {"login": login_status})
 
     def do_GET(self):
+        if self.path.startswith("/ocr/"):
+            name = self.path[len("/ocr/"):]
+            if name not in OCR_ASSETS:
+                self.respond(404, {"error": "OCR 파일을 찾을 수 없습니다."})
+                return
+            try:
+                body, mime = ocr_asset(name)
+            except (OSError, ValueError):
+                self.respond(503, {"error": "숫자 OCR 파일을 받지 못했습니다."})
+                return
+            self.reply(200, body, mime)
+            return
         if self.path == "/api/session-status":
             self.connection_status()
             return
