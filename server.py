@@ -125,11 +125,12 @@ class Sessions:
         self.closed = False
         self.login_times = []
 
-    def get(self, token):
+    def get(self, token, touch=True):
         with self.lock:
             entry = self.items.get(token)
             if not self.closed and entry and not entry.stop.is_set():
-                entry.last_used = time.monotonic()
+                if touch:
+                    entry.last_used = time.monotonic()
                 return entry
             return None
 
@@ -225,7 +226,32 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(403, {"error": "올바로에 먼저 로그인하세요."})
         return None
 
+    def connection_status(self):
+        sessions = self.server.registration
+        if sessions is None:
+            self.respond(200, {"login": "disabled"})
+            return
+        entry = sessions.get(self.session_token(), touch=False) if (
+            self.local_registration() or self.remote_registration()) else None
+        if entry is None:
+            self.respond(200, {"login": "required"})
+            return
+        with entry.lock:
+            state = entry.state or {}
+            if state.get("status") in ("queued", "running") and not entry.signed_in:
+                login_status = "pending"
+            elif entry.signed_in and entry.ready:
+                login_status = "confirmed"
+            elif entry.error or state.get("status") == "stopped":
+                login_status = "unconfirmed"
+            else:
+                login_status = "required"
+        self.respond(200, {"login": login_status})
+
     def do_GET(self):
+        if self.path == "/api/session-status":
+            self.connection_status()
+            return
         if self.path.startswith("/api/registration/"):
             registry = self.registration_access()
             if registry:
