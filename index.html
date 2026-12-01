@@ -57,6 +57,7 @@
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
     </div>
+    <p id="update-stamp" class="hint" hidden></p>
     <form id="allbaro-login" autocomplete="off">
       <div class="fields">
         <label>올바로 아이디 <input id="allbaro-user" type="text" required maxlength="128" autocapitalize="none" autocomplete="off"></label>
@@ -504,7 +505,17 @@ async function refreshConnection() {
       showConnection(portalConnection, "올바로 상태 확인 불가", "unavailable");
       return;
     }
-    const {login} = await response.json();
+    const health = await response.json();
+    const {login} = health;
+    const stamp = el("update-stamp");
+    const applied = health.applied_at ? new Date(health.applied_at) : null;
+    const formatted = applied && !Number.isNaN(applied.getTime()) ?
+      new Intl.DateTimeFormat("ko-KR", {timeZone:"Asia/Seoul", dateStyle:"medium", timeStyle:"medium"}).format(applied) : "";
+    stamp.hidden = !health.commit && !formatted;
+    stamp.textContent = [
+      health.commit ? "실행 버전 " + health.commit : "",
+      formatted ? "PC 적용 " + formatted + " (한국 시간)" : ""
+    ].filter(Boolean).join(" · ");
     showConnection(serverConnection, "도우미 서버 연결됨", "confirmed");
     const labels = {disabled:"자동 등록 서버 꺼짐", required:"올바로 로그인 필요",
       pending:"올바로 로그인 진행 중", confirmed:"올바로 로그인 확인됨", unconfirmed:"올바로 로그인 확인 실패"};
