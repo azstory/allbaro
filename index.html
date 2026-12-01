@@ -90,7 +90,8 @@
       </div>
       <div class="transfer-row">
         <label for="gross">총중량 (kg)</label>
-        <input id="gross" type="text" inputmode="numeric">
+        <div><input id="gross" type="text" inputmode="numeric" aria-describedby="weight-status">
+          <p id="weight-status" class="hint" role="status" hidden></p></div>
       </div>
       <div class="transfer-row">
         <label for="manifest-number">인계서번호</label>
@@ -318,6 +319,12 @@ async function numericOCR(photo, signal) {
   }
 }
 
+function showWeightStatus(message) {
+  const display = el("weight-status");
+  display.textContent = message;
+  display.hidden = !message;
+}
+
 async function readSelectedPhoto() {
   const file = el("photo").files[0];
   if (!file) return;
@@ -331,6 +338,7 @@ async function readSelectedPhoto() {
   retry.disabled = true;
   const evidence = el("evidence");
   evidence.hidden = true;
+  showWeightStatus("계량증명서에서 총중량과 시각을 읽는 중입니다.");
   status("PC의 로컬 AI가 사진을 읽고 있습니다. 처음 실행할 때는 모델을 불러오는 시간이 걸립니다.");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 300000);
@@ -343,6 +351,7 @@ async function readSelectedPhoto() {
     });
     const result = await response.json();
     if (!response.ok) {
+      showWeightStatus("사진 인식 요청에 실패했습니다. 다시 읽어주세요.");
       status(result.error || "로컬 AI에서 사진을 읽지 못했습니다.");
       return;
     }
@@ -350,6 +359,7 @@ async function readSelectedPhoto() {
     for (const key of keys) if (result.fields[key]) el(key).value = result.fields[key];
     if (result.fields.date && (el("date").value !== previousDate || !el("received").value)) syncReceivedDate();
     if (!result.fields.gross || !result.fields.time) {
+      showWeightStatus("숫자 OCR로 총중량과 시각을 검산하는 중입니다.");
       status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
       const ocrAbort = new AbortController();
       let ocrTimer;
@@ -375,6 +385,7 @@ async function readSelectedPhoto() {
       }
     }
     if (!result.weightConflict && (!result.fields.gross || !result.fields.time)) {
+      showWeightStatus("확대한 중량표에서 총중량과 시각을 읽는 중입니다.");
       status("총중량과 시각이 빠져 중량표를 확대해 다시 읽는 중입니다.");
       try {
         const crop = await cropWeights(file);
@@ -399,6 +410,8 @@ async function readSelectedPhoto() {
         // Keep any fields read from the original photo.
       }
     }
+    showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 읽었습니다. 원본과 대조하세요." :
+      (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
@@ -406,6 +419,7 @@ async function readSelectedPhoto() {
       count ? count + "개 항목을 읽었습니다. 비어 있는 칸은 원본을 확인해 채워주세요." :
       "읽은 항목이 없습니다. 사진을 다시 읽거나 아래에서 직접 입력하세요.");
   } catch {
+    showWeightStatus("사진 인식이 중단됐습니다. 다시 읽거나 원본을 확인해 입력하세요.");
     status("PC 서버의 응답을 받지 못했습니다. 연결 상태를 확인한 뒤 다시 읽으세요.");
   } finally {
     clearTimeout(timeout);
@@ -427,6 +441,7 @@ el("photo").addEventListener("change", () => {
   el("attachment-size").textContent = attachment ? Math.ceil(attachment.size / 1024) : "";
   el("manifest-number").value = "";
   el("registration-status").textContent = "";
+  showWeightStatus("");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const file = el("photo").files[0];
   const image = el("preview");
