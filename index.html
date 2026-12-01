@@ -255,7 +255,7 @@ function weightFromOCR(scans) {
   const amount = String.raw`(\d{1,3}(?:[,. ]\d{3})+|\d{3,8})`;
   const unit = String.raw`[ \t]*k[gadq]\b`;
   const weight = new RegExp(amount + unit, "gi");
-  const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + unit, "gi");
+  const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + "(?:" + unit + String.raw`|[ \t]+a(?=[ \t]*(?:[|\r\n]|$)))`, "gi");
   const kg = value => Number(value.replace(/[,. ]/g, ""));
   for (const scan of scans) {
     const raw = scan.normalize("NFKC");
