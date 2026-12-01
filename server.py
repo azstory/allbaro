@@ -239,6 +239,18 @@ class Sessions:
             worker.join(timeout=15)
 
 
+def running_version():
+    try:
+        revision = autoupdate.git("rev-parse", "--short", "HEAD")
+        reflog = autoupdate.git("reflog", "-1", "--format=%gD", "--date=iso-strict", "HEAD")
+        commit = revision.stdout.strip() if revision.returncode == 0 else ""
+        selector = reflog.stdout.strip() if reflog.returncode == 0 else ""
+        applied = re.search(r"@\{([^}]+)\}$", selector)
+        return {"commit": commit, "applied_at": applied[1] if applied else ""}
+    except (OSError, autoupdate.subprocess.SubprocessError):
+        return {"commit": "", "applied_at": ""}
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -297,14 +309,15 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def connection_status(self):
+        version = self.server.running_version
         sessions = self.server.registration
         if sessions is None:
-            self.respond(200, {"login": "disabled"})
+            self.respond(200, {"login": "disabled", **version})
             return
         entry = sessions.get(self.session_token(), touch=False) if (
             self.local_registration() or self.remote_registration()) else None
         if entry is None:
-            self.respond(200, {"login": "required"})
+            self.respond(200, {"login": "required", **version})
             return
         with entry.lock:
             state = entry.state or {}
@@ -316,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 login_status = "unconfirmed"
             else:
                 login_status = "required"
-        self.respond(200, {"login": login_status})
+        self.respond(200, {"login": login_status, **version})
 
     def do_GET(self):
         if self.path.startswith("/ocr/"):
@@ -457,6 +470,7 @@ def main():
     with ThreadingHTTPServer((address, args.port), Handler) as server:
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
+        server.running_version = running_version()
         server.registration = Sessions() if args.register else None
         stop = threading.Event()
         server.restart_requested = False
