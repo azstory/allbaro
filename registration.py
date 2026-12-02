@@ -219,7 +219,10 @@ def find_form(context, state):
         if len(menu) != 1:
             raise ValueError("올바로에서 ‘영상정보 및 계량값’ 메뉴를 하나로 확인하지 못했습니다. PC의 연결 브라우저에서 해당 메뉴를 열고 다시 요청하세요.")
         state["step"] = "영상정보 및 계량값 열기"
-        menu[0].click(timeout=5000)
+        menu[0].evaluate("""element => {
+            const control = element.closest('a, button, [role=link], [role=button]') || element;
+            control.click();
+        }""", timeout=5000)
         entry = wait_for_portal_items(entries)
     if len(entry) != 1:
         raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
