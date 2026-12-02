@@ -6,10 +6,12 @@ import secrets
 import threading
 import tempfile
 import time
+from urllib.parse import urljoin, urlsplit
 
 LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
 SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
 POPUP = re.compile(r"/cc/ee/ccee[il]oteqpmnsubsendpop\.do(?:[?#]|$)", re.I)
+WEIGHING_PATH = "/siren/cc/ee/idxCcEelotEqpmnSttusList.do"
 CONTROL = 'input:not([type]),input[type="text"],input[type="date"],input[type="number"]'
 
 
@@ -160,26 +162,25 @@ def choose_manifest(page, fields, vehicle):
 
 
 REGISTRATION_ENTRY = re.compile(r"^\s*대체전송\s*입력\s*$")
-WEIGHING_MENU = re.compile(r"^\s*영상정보\s*및\s*계량값\s*$")
+
 
 
 def portal_pages(context):
     return [page for page in context.pages if SITE.match(page.url)]
 
 
-def portal_frames(context):
-    return [frame for page in portal_pages(context) for frame in page.frames if SITE.match(frame.url)]
-
-
-def visible_portal_controls(context, label, *, text_only=False):
+def weighing_entries(context):
     controls = []
-    for frame in portal_frames(context):
-        if text_only:
-            locator = frame.get_by_text(label)
-        else:
-            locator = frame.get_by_role("button", name=label).or_(
-                frame.get_by_role("link", name=label))
-        controls.extend(item for item in locator.all() if item.is_visible())
+    for page in portal_pages(context):
+        for frame in page.frames:
+            if not SITE.match(frame.url) or urlsplit(frame.url).path.lower() != WEIGHING_PATH.lower():
+                continue
+            locator = frame.get_by_role("button", name=REGISTRATION_ENTRY).or_(
+                frame.get_by_role("link", name=REGISTRATION_ENTRY))
+            matches = [item for item in locator.all() if item.is_visible()]
+            if not matches:
+                matches = [item for item in frame.get_by_text(REGISTRATION_ENTRY).all() if item.is_visible()]
+            controls.extend(matches)
     return controls
 
 
@@ -203,38 +204,16 @@ def find_form(context, state):
     if open_forms:
         raise ValueError("올바로 대체전송 입력창을 하나만 열어주세요.")
 
-    def entries():
-        return visible_portal_controls(context, REGISTRATION_ENTRY)
-
-    entry = entries()
+    entry = weighing_entries(context)
     if not entry:
-        menu = visible_portal_controls(context, WEIGHING_MENU, text_only=True)
-        if not menu:
-            sections = visible_portal_controls(context, re.compile(r"^\s*현장정보\s*$"), text_only=True)
-            if len(sections) == 1:
-                state["step"] = "현장정보 메뉴 열기"
-                sections[0].hover(timeout=3000)
-                menu = wait_for_portal_items(
-                    lambda: visible_portal_controls(context, WEIGHING_MENU, text_only=True), timeout=3)
-        if len(menu) != 1:
-            raise ValueError("올바로에서 ‘영상정보 및 계량값’ 메뉴를 하나로 확인하지 못했습니다. PC의 연결 브라우저에서 해당 메뉴를 열고 다시 요청하세요.")
-        state["step"] = "영상정보 및 계량값 열기"
-        control = menu[0].locator(
-            "xpath=ancestor-or-self::*[self::a or self::button or @role='link' or @role='button'][1]"
-        )
-        target = control if control.count() == 1 else menu[0]
-        click_error = None
-        try:
-            target.click(timeout=5000, no_wait_after=True)
-        except Exception as error:
-            # Navigation can detach the menu during a successful click.
-            click_error = error
-        entry = wait_for_portal_items(entries)
-        if not entry and click_error is not None:
-            raise ValueError(
-                "올바로의 ‘영상정보 및 계량값’ 메뉴를 눌러도 ‘대체전송입력’ 버튼이 나타나지 않았습니다. "
-                "PC의 올바로 전용 Chrome에서 해당 메뉴를 한 번 열고 자동 등록을 다시 눌러주세요."
-            ) from click_error
+        state["step"] = "영상정보 및 계량값 목록 열기"
+        page = next((page for page in portal_pages(context) if signed_in(page)), None)
+        if page is None:
+            raise ValueError("PC 전용 Chrome에서 올바로 로그인 상태를 확인하지 못했습니다. 도우미에서 다시 로그인해주세요.")
+        page.goto(urljoin(page.url, WEIGHING_PATH), wait_until="domcontentloaded", timeout=15000)
+        if LOGIN_PATH.search(page.url):
+            raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
+        entry = wait_for_portal_items(lambda: weighing_entries(context))
     if len(entry) != 1:
         raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
     state["step"] = "대체전송입력 열기"
