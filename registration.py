@@ -169,9 +169,9 @@ def portal_pages(context):
     return [page for page in context.pages if SITE.match(page.url)]
 
 
-def weighing_entries(context):
+def weighing_entries(pages):
     controls = []
-    for page in portal_pages(context):
+    for page in pages:
         for frame in page.frames:
             if not SITE.match(frame.url) or urlsplit(frame.url).path.lower() != WEIGHING_PATH.lower():
                 continue
@@ -179,7 +179,9 @@ def weighing_entries(context):
                 frame.get_by_role("link", name=REGISTRATION_ENTRY))
             matches = [item for item in locator.all() if item.is_visible()]
             if not matches:
-                matches = [item for item in frame.get_by_text(REGISTRATION_ENTRY).all() if item.is_visible()]
+                fallback = frame.get_by_text(REGISTRATION_ENTRY).or_(frame.locator(
+                    'input[value="대체전송입력"], [title="대체전송입력"], img[alt="대체전송입력"]'))
+                matches = [item for item in fallback.all() if item.is_visible()]
             controls.extend(matches)
     return controls
 
@@ -204,7 +206,12 @@ def find_form(context, state):
     if open_forms:
         raise ValueError("올바로 대체전송 입력창을 하나만 열어주세요.")
 
-    entry = weighing_entries(context)
+    entry = []
+    for page in reversed(portal_pages(context)):
+        candidates = weighing_entries([page])
+        if len(candidates) == 1:
+            entry = candidates
+            break
     if not entry:
         state["step"] = "영상정보 및 계량값 목록 열기"
         page = next((page for page in portal_pages(context) if signed_in(page)), None)
@@ -213,9 +220,9 @@ def find_form(context, state):
         page.goto(urljoin(page.url, WEIGHING_PATH), wait_until="domcontentloaded", timeout=15000)
         if LOGIN_PATH.search(page.url):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
-        entry = wait_for_portal_items(lambda: weighing_entries(context))
+        entry = wait_for_portal_items(lambda: weighing_entries([page]))
     if len(entry) != 1:
-        raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
+        raise ValueError(f"올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다. 확인된 버튼: {len(entry)}개.")
     state["step"] = "대체전송입력 열기"
     entry[0].click(timeout=5000)
     open_forms = wait_for_portal_items(forms)
