@@ -192,7 +192,8 @@ def wait_for_portal_items(find, timeout=8):
         time.sleep(0.2)
 
 
-def find_form(context):
+def find_form(context, state):
+    state["step"] = "올바로 입력창 찾기"
     def forms():
         return [page for page in portal_pages(context) if POPUP.search(page.url)]
 
@@ -211,15 +212,18 @@ def find_form(context):
         if not menu:
             sections = visible_portal_controls(context, re.compile(r"^\s*현장정보\s*$"), text_only=True)
             if len(sections) == 1:
+                state["step"] = "현장정보 메뉴 열기"
                 sections[0].hover(timeout=3000)
                 menu = wait_for_portal_items(
                     lambda: visible_portal_controls(context, WEIGHING_MENU, text_only=True), timeout=3)
         if len(menu) != 1:
             raise ValueError("올바로에서 ‘영상정보 및 계량값’ 메뉴를 하나로 확인하지 못했습니다. PC의 연결 브라우저에서 해당 메뉴를 열고 다시 요청하세요.")
+        state["step"] = "영상정보 및 계량값 열기"
         menu[0].click(timeout=5000)
         entry = wait_for_portal_items(entries)
     if len(entry) != 1:
         raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
+    state["step"] = "대체전송입력 열기"
     entry[0].click(timeout=5000)
     open_forms = wait_for_portal_items(forms)
     if len(open_forms) != 1:
@@ -227,13 +231,25 @@ def find_form(context):
     return open_forms[0]
 
 
+def stopped_message(error, step):
+    if isinstance(error, ValueError):
+        return str(error)
+    if type(error).__name__ == "TimeoutError":
+        return f"‘{step}’ 단계에서 올바로 화면을 기다리다 시간이 초과됐습니다."
+    if type(error).__name__ == "TargetClosedError":
+        return f"‘{step}’ 단계에서 PC의 올바로 창 연결이 끊겼습니다."
+    return f"‘{step}’ 단계에서 브라우저 동작을 완료하지 못했습니다."
+
+
 def submit(context, fields, image, state):
-    page = find_form(context)
+    page = find_form(context, state)
+    state["step"] = "공인계량시설 계량정보 선택"
     kind = page.get_by_role("radio", name="공인계량시설 계량정보", exact=True)
     if kind.count() != 1 or not kind.is_checked():
         only(page.get_by_text("공인계량시설 계량정보", exact=True), "공인계량시설 계량정보").click()
         page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까")).wait_for(state="visible", timeout=5000)
         button(page, "확인").click()
+    state["step"] = "계량일시와 인수일자 입력"
     measured = row(page, "계량일시")
     set_value(only(measured.locator(CONTROL), "계량 날짜"), fields["date"])
     set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), fields["received"])
@@ -243,12 +259,16 @@ def submit(context, fields, image, state):
     for control, value, label in zip(selects, fields["time"].split(":"), ("시", "분")):
         select_option(control, lambda code, name: any(
             item.isdigit() and int(item) == int(value) for item in (code, name)), label)
+    state["step"] = "차량번호 선택"
     vehicle = fields["vehicle"]
     chosen = select_option(only(row(page, "차량번호").locator("select"), "차량번호"),
                            lambda code, name: plate(name) == vehicle or
                            (len(vehicle) == 4 and plate(name).endswith(vehicle)), "차량번호")
+    state["step"] = "총중량 입력"
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
+    state["step"] = "인계서 조회 및 선택"
     state["manifest_number"] = choose_manifest(page, fields, plate(chosen))
+    state["step"] = "계량증명서 첨부"
     png = image.startswith(b"\x89PNG")
     filename = "allbaro-" + state["id"][:12] + (".png" if png else ".jpg")
     payload = {"name": filename, "mimeType": "image/png" if png else "image/jpeg", "buffer": image}
@@ -260,6 +280,7 @@ def submit(context, fields, image, state):
             button(page, "추가").click()
         choice.value.set_files(payload)
     page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
+    state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
     save.click(timeout=5000)
@@ -386,7 +407,7 @@ class Registration:
                 if state["save_started"]:
                     outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
                 else:
-                    note = str(error) if isinstance(error, ValueError) else "PC의 올바로 입력 화면과 로그인 상태를 확인하세요."
+                    note = stopped_message(error, state.get("step", "올바로 로그인"))
                     outcome = ("stopped", note)
             with self.lock:
                 if kind == "login":
