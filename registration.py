@@ -219,11 +219,22 @@ def find_form(context, state):
         if len(menu) != 1:
             raise ValueError("올바로에서 ‘영상정보 및 계량값’ 메뉴를 하나로 확인하지 못했습니다. PC의 연결 브라우저에서 해당 메뉴를 열고 다시 요청하세요.")
         state["step"] = "영상정보 및 계량값 열기"
-        menu[0].evaluate("""element => {
-            const control = element.closest('a, button, [role=link], [role=button]') || element;
-            control.click();
-        }""", timeout=5000)
+        control = menu[0].locator(
+            "xpath=ancestor-or-self::*[self::a or self::button or @role='link' or @role='button'][1]"
+        )
+        target = control if control.count() == 1 else menu[0]
+        click_error = None
+        try:
+            target.click(timeout=5000, no_wait_after=True)
+        except Exception as error:
+            # Navigation can detach the menu during a successful click.
+            click_error = error
         entry = wait_for_portal_items(entries)
+        if not entry and click_error is not None:
+            raise ValueError(
+                "올바로의 ‘영상정보 및 계량값’ 메뉴를 눌러도 ‘대체전송입력’ 버튼이 나타나지 않았습니다. "
+                "PC의 올바로 전용 Chrome에서 해당 메뉴를 한 번 열고 자동 등록을 다시 눌러주세요."
+            ) from click_error
     if len(entry) != 1:
         raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
     state["step"] = "대체전송입력 열기"
