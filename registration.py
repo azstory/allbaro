@@ -10,7 +10,6 @@ import time
 LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
 SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
 POPUP = re.compile(r"/cc/ee/ccee[il]oteqpmnsubsendpop\.do(?:[?#]|$)", re.I)
-LIST = re.compile(r"/cc/ee/idxccee[il]oteqpmnsttuslist\.do(?:[?#]|$)", re.I)
 CONTROL = 'input:not([type]),input[type="text"],input[type="date"],input[type="number"]'
 
 
@@ -160,32 +159,72 @@ def choose_manifest(page, fields, vehicle):
     return selected
 
 
+REGISTRATION_ENTRY = re.compile(r"^\s*대체전송\s*입력\s*$")
+WEIGHING_MENU = re.compile(r"^\s*영상정보\s*및\s*계량값\s*$")
+
+
+def portal_pages(context):
+    return [page for page in context.pages if SITE.match(page.url)]
+
+
+def portal_frames(context):
+    return [frame for page in portal_pages(context) for frame in page.frames if SITE.match(frame.url)]
+
+
+def visible_portal_controls(context, label, *, text_only=False):
+    controls = []
+    for frame in portal_frames(context):
+        if text_only:
+            locator = frame.get_by_text(label)
+        else:
+            locator = frame.get_by_role("button", name=label).or_(
+                frame.get_by_role("link", name=label))
+        controls.extend(item for item in locator.all() if item.is_visible())
+    return controls
+
+
+def wait_for_portal_items(find, timeout=8):
+    deadline = time.monotonic() + timeout
+    while True:
+        items = find()
+        if items or time.monotonic() >= deadline:
+            return items
+        time.sleep(0.2)
+
+
 def find_form(context):
-    pages = [page for page in context.pages if SITE.match(page.url)]
-    forms = [page for page in pages if POPUP.search(page.url)]
-    if len(forms) == 1:
-        return forms[0]
-    if forms:
+    def forms():
+        return [page for page in portal_pages(context) if POPUP.search(page.url)]
+
+    open_forms = forms()
+    if len(open_forms) == 1:
+        return open_forms[0]
+    if open_forms:
         raise ValueError("올바로 대체전송 입력창을 하나만 열어주세요.")
-    lists = [page for page in pages if LIST.search(page.url)]
-    if not lists and pages:
-        page = pages[-1]
-        try:
-            page.get_by_text("현장정보", exact=True).first.hover(timeout=2500)
-            only(page.get_by_text("영상정보 및 계량값", exact=True), "영상정보 및 계량값").click(timeout=4000)
-            page.wait_for_url(LIST, timeout=6000)
-            lists = [page]
-        except Exception as error:
-            raise ValueError("PC의 연결 브라우저에서 올바로에 로그인하고 ‘영상정보 및 계량값’을 열어주세요.") from error
-    if len(lists) != 1:
-        raise ValueError("PC의 연결 브라우저에서 올바로에 로그인하고 ‘영상정보 및 계량값’을 열어주세요.")
-    with lists[0].expect_popup(timeout=8000) as popup:
-        button(lists[0], "대체전송입력").click()
-    page = popup.value
-    page.wait_for_url(POPUP, timeout=8000)
-    if not SITE.match(page.url):
-        raise ValueError("올바로 공식 입력창이 아닙니다.")
-    return page
+
+    def entries():
+        return visible_portal_controls(context, REGISTRATION_ENTRY)
+
+    entry = entries()
+    if not entry:
+        menu = visible_portal_controls(context, WEIGHING_MENU, text_only=True)
+        if not menu:
+            sections = visible_portal_controls(context, re.compile(r"^\s*현장정보\s*$"), text_only=True)
+            if len(sections) == 1:
+                sections[0].hover(timeout=3000)
+                menu = wait_for_portal_items(
+                    lambda: visible_portal_controls(context, WEIGHING_MENU, text_only=True), timeout=3)
+        if len(menu) != 1:
+            raise ValueError("올바로에서 ‘영상정보 및 계량값’ 메뉴를 하나로 확인하지 못했습니다. PC의 연결 브라우저에서 해당 메뉴를 열고 다시 요청하세요.")
+        menu[0].click(timeout=5000)
+        entry = wait_for_portal_items(entries)
+    if len(entry) != 1:
+        raise ValueError("올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다.")
+    entry[0].click(timeout=5000)
+    open_forms = wait_for_portal_items(forms)
+    if len(open_forms) != 1:
+        raise ValueError("올바로 ‘대체전송입력’을 눌렀지만 공식 입력창을 하나로 확인하지 못했습니다.")
+    return open_forms[0]
 
 
 def submit(context, fields, image, state):
