@@ -34,9 +34,21 @@ def plate(value):
     return re.sub(r"[^가-힣0-9]", "", value)
 
 
+def same_manifest_vehicle(actual, expected):
+    actual = plate(actual)
+    if actual == expected:
+        return True
+    # The dropdown and lookup grid can render the same plate with or without its region.
+    local = r"\d{2,3}[가-힣]\d{4}"
+    regional = r"(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)"
+    return any(re.fullmatch(local, short) and re.fullmatch(regional + re.escape(short), long)
+               for short, long in ((actual, expected), (expected, actual)))
+
+
 def matching_rows(rows, received, vehicle):
     return [index for index, row in enumerate(rows)
-            if row["received"].strip() == received and plate(row["vehicle"]) == vehicle and row["number"].strip()]
+            if row["received"].strip() == received and same_manifest_vehicle(row["vehicle"], vehicle)
+            and re.fullmatch(r"\d+", row["number"].strip())]
 
 
 def only(locator, label):
@@ -84,43 +96,65 @@ def choose_manifest(page, fields, vehicle):
     number = only(manifest.locator(CONTROL), "인계서번호")
     if number.input_value().strip():
         raise ValueError("새 대체전송 입력창을 열고 다시 요청하세요. 기존 인계서가 이미 선택돼 있습니다.")
-    button(manifest, "조회").click()
-    page.get_by_text("인계서번호 조회", exact=True).wait_for(state="visible", timeout=8000)
-    page.wait_for_function("""() => [...document.querySelectorAll('table')].some(table =>
-        table.getClientRects().length && [...table.rows].some(row => {
-            const labels = Array.from(row.cells, cell => cell.textContent.replace(/\\s/g, ''));
-            return labels.includes('인수일자') && labels.includes('차량번호') &&
-                (labels.includes('인계번호') || labels.includes('인계서번호'));
-        }) && table.querySelector('tbody input[type=checkbox]'))""", timeout=8000)
-    grids = []
-    for table in page.locator("table").all():
-        if not table.is_visible():
-            continue
-        for header in table.locator("tr").all():
-            labels = [re.sub(r"\s", "", value) for value in header.locator("th,td").all_text_contents()]
-            names = next((name for name in ("인계번호", "인계서번호") if name in labels), None)
-            if names and "인수일자" in labels and "차량번호" in labels:
-                grids.append((table, [labels.index(name) for name in (names, "인수일자", "차량번호")]))
-                break
-    if len(grids) != 1:
-        raise ValueError("인계서 조회 표를 확인하지 못했습니다.")
-    table, cols = grids[0]
-    records, controls = [], []
-    for record in table.locator("tbody tr").all():
-        cells = record.locator("td").all_text_contents()
-        checkbox = record.get_by_role("checkbox")
-        if record.is_visible() and len(cells) > max(cols) and checkbox.count() == 1:
-            records.append(dict(zip(("number", "received", "vehicle"), (cells[col] for col in cols))))
-            controls.append(checkbox)
+    title = page.get_by_text("인계서번호 조회", exact=True)
+    if not any(item.is_visible() for item in title.all()):
+        button(manifest, "조회").click()
+    title.wait_for(state="visible", timeout=8000)
+
+    # Grid widgets may render header and data rows in different tables.
+    rows = page.locator("tr, [role=row]")
+    read_grid = r"""(rows) => {
+        const visible = element => element.getClientRects().length &&
+            getComputedStyle(element).visibility === 'visible';
+        const cells = row => [...row.children].filter(cell =>
+            cell.matches('td, th, [role=cell], [role=gridcell], [role=columnheader]'));
+        const headers = rows.filter(visible).map(row => {
+            const labels = cells(row).map(cell => cell.textContent.replace(/\s/g, ''));
+            const cols = [
+                labels.findIndex(label => ['인계번호', '인계서번호'].includes(label)),
+                labels.indexOf('인수일자'), labels.indexOf('차량번호')
+            ];
+            return {row, cols, select: labels.indexOf('선택'), width: labels.length};
+        }).filter(header => header.cols.every(col => col >= 0) && header.select >= 0);
+        if (headers.length !== 1) return [];
+        const {row, cols, select, width} = headers[0];
+        for (let scope = row.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
+            const records = rows.flatMap((candidate, index) => {
+                if (!scope.contains(candidate) || !visible(candidate)) return [];
+                const values = cells(candidate).map(cell => cell.textContent.trim());
+                if (values.length !== width) return [];
+                const [number, received, vehicle] = cols.map(col => values[col]);
+                if (!/^\d+$/.test(number) || !/^\d{4}-\d{2}-\d{2}$/.test(received)) return [];
+                return [{index, select, number, received, vehicle}];
+            });
+            if (records.length) return records;
+        }
+        return [];
+    }"""
+    deadline = time.monotonic() + 8
+    records = rows.evaluate_all(read_grid)
+    while not records and time.monotonic() < deadline:
+        time.sleep(0.2)
+        records = rows.evaluate_all(read_grid)
+    if not records:
+        raise ValueError("올바로 조회창에서 인계서 결과 행을 읽지 못했습니다.")
     matches = matching_rows(records, fields["received"], vehicle)
     if len(matches) != 1:
-        raise ValueError("인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
-    index = matches[0]
-    if any(item.is_checked() for i, item in enumerate(controls) if i != index):
-        raise ValueError("다른 인계서가 선택돼 있습니다.")
-    controls[index].check()
+        raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
+    record = records[matches[0]]
+    control = rows.nth(record["index"]).locator(
+        ":scope > :is(td, th, [role=cell], [role=gridcell], [role=columnheader])"
+    ).nth(record["select"])
+    if control.locator('input[type=checkbox]').count() == 1:
+        control.locator('input[type=checkbox]').check()
+    elif control.get_attribute("aria-checked") != "true":
+        checkbox = control.locator('[role=checkbox], [aria-checked]')
+        if checkbox.count() != 1:
+            control.click()
+        elif checkbox.get_attribute("aria-checked") != "true":
+            checkbox.click()
     button(page, "선택").click()
-    selected = records[index]["number"].strip()
+    selected = record["number"]
     if number.input_value().strip() != selected:
         raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
     return selected
