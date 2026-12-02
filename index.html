@@ -64,6 +64,7 @@
         <label>올바로 비밀번호 <input id="allbaro-password" name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
       </div>
       <button id="login-button" type="submit">로그인</button>
+      <label><input id="auto-login" type="checkbox"> 이 브라우저에서 자동 로그인</label>
       <p id="login-status" role="status"></p>
     </form>
   </section>
@@ -511,6 +512,16 @@ function showConnection(element, message, state) {
   element.className = state || "";
 }
 
+const autoLogin = el("auto-login");
+let autoLoginAttempted = false;
+try {
+  autoLogin.checked = localStorage.getItem("allbaro-auto-login") === "on";
+} catch {}
+autoLogin.addEventListener("change", () => {
+  try { localStorage.setItem("allbaro-auto-login", autoLogin.checked ? "on" : "off"); } catch {}
+  if (autoLogin.checked) refreshConnection();
+});
+
 async function refreshConnection() {
   if (checkingConnection || document.hidden) return;
   checkingConnection = true;
@@ -525,6 +536,12 @@ async function refreshConnection() {
     }
     const health = await response.json();
     const {login} = health;
+    if (login === "required" && autoLogin.checked && !autoLoginAttempted &&
+        !el("login-button").disabled && window.isSecureContext &&
+        el("allbaro-login").checkValidity()) {
+      autoLoginAttempted = true;
+      el("allbaro-login").requestSubmit();
+    }
     const stamp = el("update-stamp");
     const applied = health.applied_at ? new Date(health.applied_at) : null;
     const formatted = applied && !Number.isNaN(applied.getTime()) ?
@@ -560,6 +577,7 @@ el("allbaro-login").addEventListener("submit", async event => {
     display.textContent = "로그인은 HTTPS 주소에서 사용하세요.";
     return;
   }
+  autoLoginAttempted = true;
   button.disabled = true;
   display.textContent = "PC 전용 Chrome으로 로그인 요청을 보내는 중입니다.";
   try {
