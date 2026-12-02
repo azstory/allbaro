@@ -58,10 +58,10 @@
       <span id="portal-connection">올바로 로그인 확인 중</span>
     </div>
     <p id="update-stamp" class="hint" hidden></p>
-    <form id="allbaro-login" autocomplete="off">
+    <form id="allbaro-login" autocomplete="on">
       <div class="fields">
-        <label>올바로 아이디 <input id="allbaro-user" type="text" required maxlength="128" autocapitalize="none" autocomplete="off"></label>
-        <label>올바로 비밀번호 <input id="allbaro-password" type="password" required maxlength="256" autocomplete="off"></label>
+        <label>올바로 아이디 <input id="allbaro-user" name="username" type="text" required maxlength="128" autocapitalize="none" autocomplete="username"></label>
+        <label>올바로 비밀번호 <input id="allbaro-password" name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
       </div>
       <button id="login-button" type="submit">로그인</button>
       <p id="login-status" role="status"></p>
@@ -565,7 +565,6 @@ el("allbaro-login").addEventListener("submit", async event => {
   try {
     const headers = {"Content-Type":"application/json"};
     const body = JSON.stringify({username:el("allbaro-user").value.trim(), password:el("allbaro-password").value});
-    el("allbaro-password").value = "";
     let response = await fetch("./api/login",{method:"POST",headers,body,redirect:"error"});
     let result = await response.json();
     if (!response.ok) {
@@ -585,6 +584,7 @@ el("allbaro-login").addEventListener("submit", async event => {
   } catch {
     display.textContent = "로그인 상태를 받지 못했습니다. PC 전용 Chrome에서 확인하세요.";
   } finally {
+    el("allbaro-password").value = "";
     button.disabled = false;
     refreshConnection();
   }
