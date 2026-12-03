@@ -466,7 +466,7 @@ def signed_in(page):
 
 def login(context, credentials):
     if any(signed_in(page) for page in context.pages):
-        return
+        return False
     entry = next((page for page in context.pages if SITE.match(page.url) and LOGIN_PATH.search(page.url)), None)
     if entry is None:
         entry = context.new_page()
@@ -486,7 +486,7 @@ def login(context, credentials):
         submit_button.click()
         for _ in range(60):
             if any(signed_in(page) for page in context.pages):
-                return
+                return True
             entry.wait_for_timeout(250)
         raise ValueError("올바로 로그인 성공을 확인하지 못했습니다. 계정 정보나 추가 인증은 PC의 전용 Chrome에서 확인하세요.")
     finally:
@@ -525,7 +525,7 @@ class Registration:
             self.pending.put_nowait(("register", self.state, fields, image, digest))
             return dict(self.state)
 
-    def enqueue_login(self, username, password, starting=False):
+    def enqueue_login(self, username, password, starting=False, remember=None):
         with self.lock:
             if not self.ready and not starting:
                 raise ValueError(self.error or "PC의 전용 Chrome이 아직 준비되지 않았습니다.")
@@ -533,7 +533,7 @@ class Registration:
                 raise ValueError("앞선 요청을 처리 중입니다.")
             self.state = {"id": secrets.token_hex(12), "status": "queued", "message": "올바로 로그인을 요청했습니다.",
                           "save_started": False}
-            self.pending.put_nowait(("login", self.state, {"username": username, "password": password}, None, None))
+            self.pending.put_nowait(("login", self.state, {"username": username, "password": password}, remember, None))
             return dict(self.state)
 
     def snapshot(self, identifier):
@@ -563,8 +563,16 @@ class Registration:
                 state.update(status="running", message="올바로 로그인 중입니다." if kind == "login" else "올바로에서 입력과 첨부를 진행 중입니다.")
             try:
                 if kind == "login":
-                    login(context, fields)
+                    authenticated = login(context, fields)
                     outcome = ("signed_in", "올바로 로그인 상태를 확인했습니다.")
+                    if image is not None and not authenticated:
+                        outcome = ("signed_in", "로그인 정보는 새 로그인에 성공했을 때 저장됩니다. 기존 세션이 만료되면 다시 로그인하세요.")
+                    if image is not None and authenticated:
+                        try:
+                            image(fields)
+                            outcome = ("signed_in", "올바로 로그인과 PC 저장을 확인했습니다.")
+                        except Exception:
+                            outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
