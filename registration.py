@@ -161,27 +161,50 @@ def choose_manifest(page, fields, vehicle):
     return selected
 
 
-REGISTRATION_ENTRY = re.compile(r"^\s*대체전송\s*입력\s*$")
-
+REGISTRATION_ENTRY = re.compile(r"^[\s\u200b\ufeff]*" +
+                                r"[\s\u200b\ufeff]*".join("대체전송입력") +
+                                r"[\s\u200b\ufeff]*$")
+WEIGHING_HEADING = re.compile(r"^\s*영상\s*정보\s*및\s*계량\s*값\s*$")
 
 
 def portal_pages(context):
     return [page for page in context.pages if SITE.match(page.url)]
 
 
+def weighing_frames(page):
+    for frame in page.frames:
+        if not SITE.match(frame.url):
+            continue
+        if urlsplit(frame.url).path.lower() == WEIGHING_PATH.lower():
+            yield frame
+            continue
+        heading = frame.get_by_role("heading", name=WEIGHING_HEADING)
+        if any(item.is_visible() for item in heading.all()):
+            yield frame
+
+
 def weighing_entries(pages):
     controls = []
     for page in pages:
-        for frame in page.frames:
-            if not SITE.match(frame.url) or urlsplit(frame.url).path.lower() != WEIGHING_PATH.lower():
-                continue
+        for frame in weighing_frames(page):
             locator = frame.get_by_role("button", name=REGISTRATION_ENTRY).or_(
                 frame.get_by_role("link", name=REGISTRATION_ENTRY))
             matches = [item for item in locator.all() if item.is_visible()]
             if not matches:
-                fallback = frame.get_by_text(REGISTRATION_ENTRY).or_(frame.locator(
-                    'input[value="대체전송입력"], [title="대체전송입력"], img[alt="대체전송입력"]'))
-                matches = [item for item in fallback.all() if item.is_visible()]
+                candidates = frame.locator("button, a, input[type=button], input[type=submit], [onclick], [role=button]")
+                indices = candidates.evaluate_all(r"""elements => {
+                    const normalize = text => (text || '').replace(/[\s\u200b\ufeff]/g, '');
+                    return elements.flatMap((element, index) => {
+                        const labels = [
+                            element.innerText, element.value, element.title,
+                            element.getAttribute('aria-label'), element.querySelector('img')?.alt
+                        ];
+                        return labels.some(label => normalize(label) === '대체전송입력') ? [index] : [];
+                    });
+                }""")
+                matches = [item for index in indices if (item := candidates.nth(index)).is_visible()]
+            if not matches:
+                matches = [item for item in frame.get_by_text(REGISTRATION_ENTRY).all() if item.is_visible()]
             controls.extend(matches)
     return controls
 
@@ -221,6 +244,8 @@ def find_form(context, state):
         if LOGIN_PATH.search(page.url):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
         entry = wait_for_portal_items(lambda: weighing_entries([page]))
+        if not entry and not any(weighing_frames(page)):
+            raise ValueError("PC 전용 Chrome이 ‘영상정보 및 계량값’ 목록에 도달하지 못했습니다. 열린 올바로 화면에 로그인이나 권한 안내가 표시되는지 확인해주세요.")
     if len(entry) != 1:
         raise ValueError(f"올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다. 확인된 버튼: {len(entry)}개.")
     state["step"] = "대체전송입력 열기"
