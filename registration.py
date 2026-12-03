@@ -139,7 +139,7 @@ def choose_manifest(page, fields, vehicle, state):
                 fields[0]?.querySelector('input[type=checkbox], [role=checkbox]')) select = 0;
             return {row, cols, select, width: labels.length};
         }).filter(header => header.cols.every(col => col >= 0) && header.select >= 0);
-        if (headers.length !== 1) return [];
+        if (headers.length !== 1) return readIBSheet();
         const {row, cols, select, width} = headers[0];
         for (let scope = row.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
             const records = rows.flatMap((candidate, index) => {
@@ -153,7 +153,50 @@ def choose_manifest(page, fields, vehicle, state):
             });
             if (records.length) return records;
         }
-        return [];
+        return readIBSheet();
+
+        function readIBSheet() {
+            const grids = [...document.querySelectorAll('.GridMain')].filter(visible);
+            const identified = grids.flatMap(grid => {
+                const gridRows = rows.filter(row => row.closest('.GridMain') === grid);
+                const center = cell => {
+                    const rect = cell.getBoundingClientRect();
+                    return rect.left + rect.width / 2;
+                };
+                const labels = new Map();
+                for (const cell of grid.querySelectorAll('td, th, [role=columnheader]')) {
+                    if (!visible(cell) || cells(cell.parentElement).every(item => item !== cell)) continue;
+                    const label = cell.textContent.replace(/[\s\u200b\ufeff]/g, '');
+                    const key = label === '인계서번호' ? '인계번호' : label;
+                    if (['인계번호', '인수일자', '차량번호', '선택'].includes(key)) {
+                        if (!labels.has(key)) labels.set(key, new Set());
+                        labels.get(key).add(Math.round(center(cell)));
+                    }
+                }
+                if (['인계번호', '인수일자', '차량번호'].some(label => labels.get(label)?.size !== 1)) return [];
+                const column = label => [...(labels.get(label) || [])][0];
+                const records = gridRows.flatMap(candidate => {
+                    if (!visible(candidate)) return [];
+                    const fields = cells(candidate).filter(visible);
+                    const cellAt = label => fields.find(cell => {
+                        const rect = cell.getBoundingClientRect();
+                        return rect.left <= column(label) && column(label) < rect.right;
+                    });
+                    const number = cellAt('인계번호')?.textContent.trim() || '';
+                    const received = cellAt('인수일자')?.textContent.trim() || '';
+                    const vehicle = cellAt('차량번호')?.textContent.trim() || '';
+                    if (!/^\d+$/.test(number) || !/^\d{4}-\d{2}-\d{2}$/.test(received) || !vehicle) return [];
+                    const selection = labels.get('선택')?.size === 1 ? cellAt('선택') : fields.find(cell =>
+                        cell.querySelector('input[type=checkbox], [role=checkbox], [class*="Bool"]') ||
+                        cell.matches('[class*="Bool"]'));
+                    if (!selection) return [];
+                    return [{index: rows.indexOf(candidate), select: [...candidate.children].indexOf(selection),
+                             number, received, vehicle}];
+                });
+                return records.length ? [records] : [];
+            });
+            return identified.length === 1 ? identified[0] : [];
+        }
     }"""
     deadline = time.monotonic() + 8
     records = rows.evaluate_all(read_grid)
