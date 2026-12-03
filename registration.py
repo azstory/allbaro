@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
 SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
 POPUP = re.compile(r"/cc/ee/ccee[il]oteqpmnsubsendpop\.do(?:[?#]|$)", re.I)
+INPUT_PATH = "/siren/cc/ee/ccEelotEqpmnSubSendPop.do"
 WEIGHING_PATH = "/siren/cc/ee/idxCcEelotEqpmnSttusList.do"
 CONTROL = 'input:not([type]),input[type="text"],input[type="date"],input[type="number"]'
 
@@ -237,6 +238,26 @@ def weighing_diagnostics(page):
     return f"PC 전용 Chrome 진단: {mode} · 경로 {route} · 페이지 원문에서 버튼명 {matches}회."
 
 
+def open_weighing_input(context, list_page):
+    target = urljoin(list_page.url, INPUT_PATH)
+    page = context.new_page()
+    opened = False
+    try:
+        page.goto(target, wait_until="domcontentloaded", timeout=12000)
+        if not SITE.match(page.url) or not POPUP.search(page.url):
+            return None
+        kind = page.get_by_text("공인계량시설 계량정보", exact=True)
+        manifest = page.get_by_text(re.compile(r"^\s*[*＊]?\s*인계서번호\s*$"))
+        kind.first.wait_for(state="visible", timeout=5000)
+        if not SITE.match(page.url) or not POPUP.search(page.url):
+            return None
+        opened = any(item.is_visible() for item in manifest.all())
+        return page if opened else None
+    finally:
+        if not opened and not page.is_closed():
+            page.close()
+
+
 def find_form(context, state):
     state["step"] = "올바로 입력창 찾기"
     def forms():
@@ -264,7 +285,16 @@ def find_form(context, state):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
         entry = wait_for_portal_items(lambda: weighing_entries([page]))
         if not entry:
-            raise ValueError("‘대체전송입력’ 버튼이 보이지 않습니다. " + weighing_diagnostics(page))
+            state["step"] = "공식 대체전송 입력창 직접 열기"
+            try:
+                direct_form = open_weighing_input(context, page)
+            except Exception as error:
+                raise ValueError("목록에 버튼이 없고 공식 입력창 직접 열기도 실패했습니다. " +
+                                 weighing_diagnostics(page)) from error
+            if direct_form is not None:
+                return direct_form
+            raise ValueError("목록에 버튼이 없고 직접 연 주소에서도 대체전송 입력 양식을 확인하지 못했습니다. " +
+                             weighing_diagnostics(page))
     if len(entry) != 1:
         raise ValueError(f"올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다. 확인된 버튼: {len(entry)}개.")
     state["step"] = "대체전송입력 열기"
