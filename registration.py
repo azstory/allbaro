@@ -258,6 +258,42 @@ def open_weighing_input(context, list_page):
             page.close()
 
 
+def open_weighing_from_menu(context, page):
+    def visible_menu(label):
+        return [item for item in page.get_by_text(label, exact=True).all() if item.is_visible()]
+
+    links = visible_menu("영상정보 및 계량값")
+    if not links:
+        sections = visible_menu("현장정보")
+        if len(sections) != 1:
+            return []
+        sections[0].hover(timeout=3000)
+        links = wait_for_portal_items(lambda: visible_menu("영상정보 및 계량값"), timeout=2)
+        if not links:
+            groups = visible_menu("처리자 현장정보")
+            if len(groups) != 1:
+                return []
+            groups[0].hover(timeout=3000)
+            links = wait_for_portal_items(lambda: visible_menu("영상정보 및 계량값"), timeout=2)
+    if len(links) != 1:
+        return []
+    target = links[0].locator("xpath=ancestor-or-self::*[self::a or self::button][1]")
+    try:
+        (target if target.count() == 1 else links[0]).click(timeout=5000, no_wait_after=True)
+    except Exception:
+        # A successful menu action can replace its own document.
+        pass
+
+    def find_entries():
+        for tab in [page, *(tab for tab in portal_pages(context) if tab is not page)]:
+            entries = weighing_entries([tab])
+            if len(entries) == 1:
+                return entries
+        return []
+
+    return wait_for_portal_items(find_entries)
+
+
 def find_form(context, state):
     state["step"] = "올바로 입력창 찾기"
     def forms():
@@ -284,6 +320,9 @@ def find_form(context, state):
         if LOGIN_PATH.search(page.url):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
         entry = wait_for_portal_items(lambda: weighing_entries([page]))
+        if not entry and not any(weighing_frames(page)):
+            state["step"] = "올바로 메인 화면에서 현장정보 메뉴 열기"
+            entry = open_weighing_from_menu(context, page)
         if not entry:
             state["step"] = "공식 대체전송 입력창 직접 열기"
             try:
