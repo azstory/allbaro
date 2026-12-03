@@ -94,17 +94,27 @@ def select_option(select, matches, label):
 
 
 def choose_manifest(page, fields, vehicle, state):
-    state["step"] = '인계서 조회창 열기'
+    state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
     if number.input_value().strip():
         raise ValueError("새 대체전송 입력창을 열고 다시 요청하세요. 기존 인계서가 이미 선택돼 있습니다.")
-    title = page.get_by_text("인계서번호 조회", exact=True)
-    if not any(item.is_visible() for item in title.all()):
-        button(manifest, "조회").click()
-    title.wait_for(state="visible", timeout=8000)
 
-    state['step'] = '인계서 조회 결과 읽기'
+    def visible_titles():
+        headings = page.get_by_role("heading", name="인계서번호 조회", exact=True)
+        return [item for item in headings.all() if item.is_visible()]
+
+    titles = visible_titles()
+    if not titles:
+        state["step"] = "인계서번호 옆 조회 버튼 누르기"
+        button(manifest, "조회").click(no_wait_after=True)
+        state["step"] = "인계서 조회창 표시 확인"
+        titles = wait_for_portal_items(visible_titles, timeout=10)
+    if len(titles) != 1:
+        raise ValueError(f"화면에 열린 인계서번호 조회창을 하나로 확인하지 못했습니다. 열린 조회창: {len(titles)}개.")
+    title = titles[0]
+
+    state["step"] = "인계서 조회 결과 읽기"
     # Grid widgets may render header and data rows in different tables.
     rows = page.locator("tr, [role=row]")
     read_grid = r"""(rows) => {
