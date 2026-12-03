@@ -603,9 +603,31 @@ def submit(context, fields, image, state):
     state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
-    save.click(timeout=5000)
-    page.get_by_text(re.compile(r"^(정상적으로 )?(저장|등록|전송)(이)?\s*(되었습니다|완료되었습니다)\.?$")).first.wait_for(
-        state="visible", timeout=10000)
+    save.click(timeout=5000, no_wait_after=True)
+    complete = page.get_by_text(
+        re.compile(r"^\s*(정상적으로\s*)?(저장|등록|전송)(이)?\s*(되었습니다|완료되었습니다)\.?\s*$"))
+    question = page.get_by_text(re.compile(r"^\s*저장\s*하시겠습니까\s*[?？]\s*$"))
+
+    def save_response():
+        if any(item.is_visible() for item in complete.all()):
+            return ["saved"]
+        return [item for item in question.all() if item.is_visible()]
+
+    response = wait_for_portal_items(save_response, timeout=10)
+    if response == ["saved"]:
+        return
+    if len(response) != 1:
+        raise ValueError("올바로 저장확인 창을 하나로 확인하지 못했습니다.")
+    panel = response[0].locator(
+        "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
+    state["step"] = "올바로 저장확인"
+    button(panel, "확인").click(timeout=5000, no_wait_after=True)
+    state["step"] = "올바로 저장 완료 확인"
+    if not wait_for_portal_items(
+        lambda: [True] if any(item.is_visible() for item in complete.all()) else [], timeout=15
+    ):
+        raise ValueError("올바로 저장 완료 메시지를 확인하지 못했습니다.")
+
 
 
 LOGIN_PATH = re.compile(r"/siren/cc/li/idxCcLiIgtSirenLgn\.do(?:[?#]|$)", re.I)
