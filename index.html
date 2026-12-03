@@ -113,6 +113,10 @@
     .transfer-row { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 7px 0; }
     .transfer-row > label { padding-top: 0; }
   }
+  .lookup-panel { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+  .lookup-panel summary { font-weight: 650; padding: 6px 0; }
+  .lookup-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 620px) { .lookup-fields { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
 <body>
@@ -208,6 +212,18 @@
       </div>
     </div>
   </section>
+  <details class="lookup-panel">
+    <summary>기존 등록건 조회</summary>
+    <form id="lookup-form">
+      <div class="fields lookup-fields">
+        <label>계량 날짜 <input id="lookup-date" type="date" required></label>
+        <label>차량번호 <input id="lookup-vehicle" type="text" placeholder="전체 또는 끝 4자리" maxlength="20" required></label>
+        <label>계량 시각 (선택) <input id="lookup-time" type="time"></label>
+      </div>
+      <button id="lookup-button" type="submit">조회 후 수정창 열기</button>
+      <p id="lookup-status" role="status"></p>
+    </form>
+  </details>
 </main>
 <script>
 function parseReceipt(raw) {
@@ -724,6 +740,39 @@ el("register").addEventListener("click", async () => {
   }
 });
 
+el("lookup-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = el("lookup-button");
+  const status = el("lookup-status");
+  if (button.disabled) return;
+  button.disabled = true;
+  status.textContent = "올바로 등록 내역을 조회하고 있습니다.";
+  try {
+    const inputs = Object.fromEntries(["date", "vehicle", "time"].map(key => [key, el("lookup-" + key).value]));
+    let response = await fetch("./api/registration-lookup", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(inputs), redirect:"error"
+    });
+    let result = await response.json();
+    if (!response.ok) {
+      status.textContent = result.error || "조회 요청을 보내지 못했습니다.";
+      return;
+    }
+    const id = result.id;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      status.textContent = result.message;
+      if (!["queued", "running"].includes(result.status)) return;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      response = await fetch("./api/registration/" + encodeURIComponent(id), {cache:"no-store", redirect:"error"});
+      if (!response.ok) throw new Error();
+      result = await response.json();
+    }
+    status.textContent = "PC 전용 Chrome에서 조회 결과를 확인하세요.";
+  } catch {
+    status.textContent = "조회 상태를 확인하지 못했습니다.";
+  } finally {
+    button.disabled = false;
+  }
+});
 </script>
 </body>
 </html>
