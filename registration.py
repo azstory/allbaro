@@ -321,6 +321,8 @@ def open_weighing_from_menu(context, page):
 def find_form(context, state):
     state["step"] = "올바로 입력창 찾기"
     def forms():
+        # Give Playwright a browser round trip to receive popup and navigation events.
+        context.cookies()
         return [page for page in portal_pages(context) if POPUP.search(page.url)]
 
     open_forms = forms()
@@ -383,9 +385,9 @@ def find_form(context, state):
         if len(confirmations) != 1:
             raise ValueError("대체전송 안내창의 확인 버튼을 하나로 확인하지 못했습니다.")
         state["step"] = "대체전송 안내 확인"
-        confirmations[0].click(timeout=5000)
+        confirmations[0].click(timeout=5000, no_wait_after=True)
 
-    open_forms = wait_for_portal_items(forms) if confirmations else forms()
+    open_forms = wait_for_portal_items(forms, timeout=15) if confirmations else forms()
     if not open_forms:
         state["step"] = "공식 대체전송 입력창 직접 열기"
         direct_form = open_weighing_input(context, page)
