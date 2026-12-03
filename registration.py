@@ -686,6 +686,89 @@ def login(context, credentials):
             pass
 
 
+DETAIL_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusMsrstndList.do"
+
+
+def open_registered_record(context, fields, state):
+    state["step"] = "등록 내역 조회 화면 열기"
+    page = next((tab for tab in portal_pages(context)
+                 if urlsplit(tab.url).path == DETAIL_PATH and signed_in(tab)), None)
+    if page is None:
+        source = next((tab for tab in portal_pages(context) if signed_in(tab)), None)
+        if source is None:
+            raise ValueError("올바로에 먼저 로그인하세요.")
+        page = context.new_page()
+        page.goto(urljoin(source.url, DETAIL_PATH), wait_until="domcontentloaded", timeout=15000)
+    if not SITE.match(page.url) or urlsplit(page.url).path != DETAIL_PATH or not signed_in(page):
+        raise ValueError("올바로 계근현황상세 화면을 열지 못했습니다. 로그인 상태를 확인하세요.")
+
+    state["step"] = "계량 날짜로 등록 내역 조회"
+    start = only(page.get_by_role("textbox", name="측정날짜", exact=True), "측정날짜")
+    end = only(page.get_by_role("textbox", name="조회 종료일자", exact=True), "조회 종료일자")
+    set_value(start, fields["date"])
+    set_value(end, fields["date"])
+    with page.expect_response(lambda response: SITE.match(response.url) and
+                              response.request.resource_type in ("xhr", "fetch"), timeout=12000) as search:
+        button(page, "조회").click()
+    if not search.value.ok:
+        raise ValueError("올바로에서 등록 내역 조회에 실패했습니다.")
+
+    state["step"] = "일치한 등록 내역 찾기"
+    vehicle = fields["vehicle"]
+    stamp = fields["date"] + " " + fields["time"] if fields["time"] else fields["date"]
+    pattern = re.compile(r"^" + re.escape(stamp) + (r"(?::\d{2})?$" if fields["time"] else r"\s+\d{2}:\d{2}(?::\d{2})?$"))
+
+    plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
+
+    def matches():
+        result = []
+        for edit in page.get_by_role("button", name="수정", exact=True).all():
+            if not edit.is_visible():
+                continue
+            cells = edit.locator("xpath=ancestor::tr[1]").locator(":scope > td").all_text_contents()
+            if not cells or not any(pattern.fullmatch(cell.strip()) for cell in cells):
+                continue
+            registered = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
+            if same_manifest_vehicle(registered, vehicle) or (
+                re.fullmatch(r"\d{4}", vehicle) and re.fullmatch(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", registered)
+                and registered.endswith(vehicle)
+            ):
+                result.append((edit, registered))
+        return result
+
+    edits = wait_for_portal_items(matches, timeout=8)
+    if len(edits) != 1:
+        raise ValueError(f"일치하는 등록건이 {len(edits)}개입니다. 계량 날짜, 차량번호, 계량 시각을 확인하세요.")
+    state["step"] = "등록건 수정 안내 확인"
+    edit, registered_plate = edits[0]
+    edit.click(no_wait_after=True)
+    question = page.get_by_text(re.compile(r"^\s*수정\s*하시겠습니까\s*[?？]\s*$"))
+    question.wait_for(state="visible", timeout=6000)
+    panel = question.locator("xpath=ancestor::*[.//button[normalize-space(.)='확인']][1]")
+    button(panel, "확인").click(timeout=5000, no_wait_after=True)
+
+    state["step"] = "등록건 수정창 열림 확인"
+
+    def edit_forms():
+        context.cookies()
+        forms = []
+        for tab in portal_pages(context):
+            if not POPUP.search(tab.url) or not weighing_form_ready(tab):
+                continue
+            date = only(row(tab, "계량일시").locator(CONTROL), "계량 날짜").input_value()
+            selected = only(row(tab, "차량번호").locator("select"), "차량번호").locator(
+                "option:checked").text_content()
+            number = only(row(tab, "인계서번호").locator(CONTROL), "인계서번호").input_value()
+            if date == fields["date"] and same_manifest_vehicle(selected or "", registered_plate) and number.strip():
+                forms.append(tab)
+        return forms
+
+    forms = wait_for_portal_items(edit_forms, timeout=12)
+    if len(forms) != 1:
+        raise ValueError("올바로에서 일치하는 수정창이 열린 것을 확인하지 못했습니다.")
+    forms[0].bring_to_front()
+
+
 class Registration:
     def __init__(self):
         self.last_used = time.monotonic()
@@ -712,6 +795,17 @@ class Registration:
             self.state = {"id": secrets.token_hex(12), "status": "queued", "message": "등록 요청을 받았습니다.",
                           "save_started": False}
             self.pending.put_nowait(("register", self.state, fields, image, digest))
+            return dict(self.state)
+
+    def enqueue_edit(self, fields):
+        with self.lock:
+            if not self.signed_in or not self.ready:
+                raise ValueError("올바로에 먼저 로그인하세요.")
+            if self.state and self.state["status"] in ("queued", "running"):
+                raise ValueError("앞선 요청을 처리 중입니다.")
+            self.state = {"id": secrets.token_hex(12), "status": "queued",
+                          "message": "등록 내역 조회를 요청했습니다.", "save_started": False}
+            self.pending.put_nowait(("edit", self.state, fields, None, None))
             return dict(self.state)
 
     def enqueue_login(self, username, password, starting=False, remember=None):
@@ -762,6 +856,9 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인과 PC 저장을 확인했습니다.")
                         except Exception:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
+                elif kind == "edit":
+                    open_registered_record(context, fields, state)
+                    outcome = ("opened", "PC 전용 Chrome에 올바로 수정창을 열었습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
