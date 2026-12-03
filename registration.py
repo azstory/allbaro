@@ -116,30 +116,40 @@ def choose_manifest(page, fields, vehicle, state):
 
     state["step"] = "인계서 조회 결과 읽기"
     # Grid widgets may render header and data rows in different tables.
-    rows = page.locator("tr, [role=row]")
+    rows = page.locator("tr, [role=row], div")
     read_grid = r"""(rows) => {
         const visible = element => element.getClientRects().length &&
             getComputedStyle(element).visibility === 'visible';
-        const cells = row => [...row.children].filter(cell =>
-            cell.matches('td, th, [role=cell], [role=gridcell], [role=columnheader]'));
+        const explicitCells = 'td, th, [role=cell], [role=gridcell], [role=columnheader]';
+        const cells = row => {
+            const common = [...row.children].filter(cell => cell.matches(explicitCells));
+            if (common.length) return common;
+            return row.matches('div, [role=row]') && row.children.length >= 4
+                ? [...row.children] : [];
+        };
         const headers = rows.filter(visible).map(row => {
-            const labels = cells(row).map(cell => cell.textContent.replace(/\s/g, ''));
+            const fields = cells(row);
+            const labels = fields.map(cell => cell.textContent.replace(/[\s\u200b\ufeff]/g, ''));
             const cols = [
                 labels.findIndex(label => ['인계번호', '인계서번호'].includes(label)),
                 labels.indexOf('인수일자'), labels.indexOf('차량번호')
             ];
-            return {row, cols, select: labels.indexOf('선택'), width: labels.length};
+            let select = labels.indexOf('선택');
+            if (select < 0 && labels[0] === '' &&
+                fields[0]?.querySelector('input[type=checkbox], [role=checkbox]')) select = 0;
+            return {row, cols, select, width: labels.length};
         }).filter(header => header.cols.every(col => col >= 0) && header.select >= 0);
         if (headers.length !== 1) return [];
         const {row, cols, select, width} = headers[0];
         for (let scope = row.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
             const records = rows.flatMap((candidate, index) => {
                 if (!scope.contains(candidate) || !visible(candidate)) return [];
-                const values = cells(candidate).map(cell => cell.textContent.trim());
+                const fields = cells(candidate);
+                const values = fields.map(cell => cell.textContent.trim());
                 if (values.length !== width) return [];
                 const [number, received, vehicle] = cols.map(col => values[col]);
                 if (!/^\d+$/.test(number) || !/^\d{4}-\d{2}-\d{2}$/.test(received)) return [];
-                return [{index, select, number, received, vehicle}];
+                return [{index, select: [...candidate.children].indexOf(fields[select]), number, received, vehicle}];
             });
             if (records.length) return records;
         }
@@ -157,9 +167,7 @@ def choose_manifest(page, fields, vehicle, state):
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
     record = records[matches[0]]
     state["step"] = "일치하는 인계서 행 체크"
-    control = rows.nth(record["index"]).locator(
-        ":scope > :is(td, th, [role=cell], [role=gridcell], [role=columnheader])"
-    ).nth(record["select"])
+    control = rows.nth(record["index"]).locator(":scope > *").nth(record["select"])
     native = control.locator('input[type=checkbox]')
     if native.count() == 1 and native.is_visible():
         if not native.is_checked():
