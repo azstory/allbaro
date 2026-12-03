@@ -66,7 +66,7 @@ def button(scope, label):
 
 
 def row(scope, label):
-    cell = scope.locator("th,td").filter(has_text=re.compile(r"^\s*[*＊]?\s*" + label + r"\s*$"))
+    cell = scope.locator("th,td").filter(has_text=re.compile(r"^\s*[*＊]?\s*" + re.escape(label) + r"\s*[*＊]?\s*$"))
     return only(scope.locator("tr").filter(has=cell), label)
 
 
@@ -247,7 +247,7 @@ def open_weighing_input(context, list_page):
         if not SITE.match(page.url) or not POPUP.search(page.url):
             return None
         kind = page.get_by_text("공인계량시설 계량정보", exact=True)
-        manifest = page.get_by_text(re.compile(r"^\s*[*＊]?\s*인계서번호\s*$"))
+        manifest = page.get_by_text(re.compile(r"^\s*[*＊]?\s*인계서번호\s*[*＊]?\s*$"))
         kind.first.wait_for(state="visible", timeout=5000)
         if not SITE.match(page.url) or not POPUP.search(page.url):
             return None
@@ -363,6 +363,11 @@ def find_form(context, state):
     state["step"] = "대체전송입력 열기"
     entry[0].click(timeout=5000)
     open_forms = wait_for_portal_items(forms)
+    if not open_forms:
+        state["step"] = "공식 대체전송 입력창 직접 열기"
+        direct_form = open_weighing_input(context, page)
+        if direct_form is not None:
+            return direct_form
     if len(open_forms) != 1:
         raise ValueError("올바로 ‘대체전송입력’을 눌렀지만 공식 입력창을 하나로 확인하지 못했습니다.")
     return open_forms[0]
