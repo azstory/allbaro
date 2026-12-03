@@ -421,18 +421,26 @@ def stopped_message(error, step):
 def submit(context, fields, image, state):
     page = find_form(context, state)
     state["step"] = "공인계량시설 계량정보 선택"
-    kind = page.locator("input#subSendTypeClsW[type=radio][value=weight]")
     change = page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까"))
-    gross_row = page.locator("tr").filter(has=page.locator("th,td").filter(
-        has_text=re.compile(r"^[\s*＊]*총\s*중\s*량[\s*＊]*$")))
+    gross_header = page.locator("th,td").filter(has_text=re.compile(r"^[\s*＊]*총\s*중\s*량[\s*＊]*$"))
+    gross_inputs = page.locator("tr").filter(has=gross_header).locator(CONTROL)
 
     def form_ready():
-        return kind.count() == 1 and kind.is_checked() and any(
-            item.is_visible() for item in gross_row.locator(CONTROL).all())
+        return any(item.is_visible() for item in gross_inputs.all())
+
+    def kind_labels():
+        expected = page.locator('label[for="subSendTypeClsW"]')
+        labels = [item for item in expected.all() if item.is_visible()]
+        if len(labels) == 1:
+            return labels
+        text = page.get_by_text(re.compile(r"^\s*공인\s*계량시설\s*계량\s*정보\s*$"))
+        return [item for item in text.all() if item.is_visible()]
 
     if not change.is_visible() and not form_ready():
-        state["step"] = "공인계량시설 계량정보 선택"
-        only(page.locator('label[for="subSendTypeClsW"]'), "공인계량시설 계량정보").click()
+        choices = wait_for_portal_items(kind_labels, timeout=6)
+        if len(choices) != 1:
+            raise ValueError(f"공인계량시설 계량정보 선택 항목이 화면에서 {len(choices)}개 확인됐습니다.")
+        choices[0].click()
         wait_for_portal_items(lambda: [True] if change.is_visible() or form_ready() else [], timeout=6)
     if change.is_visible():
         state["step"] = "입력 구분 변경 안내 확인"
