@@ -614,19 +614,31 @@ def submit(context, fields, image, state):
         return [item for item in question.all() if item.is_visible()]
 
     response = wait_for_portal_items(save_response, timeout=10)
-    if response == ["saved"]:
-        return
-    if len(response) != 1:
-        raise ValueError("올바로 저장확인 창을 하나로 확인하지 못했습니다.")
-    panel = response[0].locator(
-        "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
-    state["step"] = "올바로 저장확인"
-    button(panel, "확인").click(timeout=5000, no_wait_after=True)
+    if response != ["saved"]:
+        if len(response) != 1:
+            raise ValueError("올바로 저장확인 창을 하나로 확인하지 못했습니다.")
+        panel = response[0].locator(
+            "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
+        state["step"] = "올바로 저장확인"
+        button(panel, "확인").click(timeout=5000, no_wait_after=True)
+
     state["step"] = "올바로 저장 완료 확인"
-    if not wait_for_portal_items(
-        lambda: [True] if any(item.is_visible() for item in complete.all()) else [], timeout=15
-    ):
+    messages = wait_for_portal_items(
+        lambda: [item for item in complete.all() if item.is_visible()], timeout=15
+    )
+    if not messages:
         raise ValueError("올바로 저장 완료 메시지를 확인하지 못했습니다.")
+    state["step"] = "올바로 저장 완료 안내 닫기"
+    try:
+        message = messages[0]
+        panel = message.locator(
+            "xpath=ancestor::*[.//button[normalize-space(.)='닫기']][1]")
+        button(panel, "닫기").click(timeout=5000, no_wait_after=True)
+        if not page.is_closed():
+            message.wait_for(state="hidden", timeout=5000)
+    except Exception:
+        if not page.is_closed():
+            state["completion_notice_open"] = True
 
 
 
@@ -752,7 +764,8 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 else:
                     submit(context, fields, image, state)
-                    outcome = ("saved", "올바로 저장 완료 메시지를 확인했습니다.")
+                    outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
+                               if state.get("completion_notice_open") else "올바로 저장 완료를 확인했습니다.")
             except Exception as error:
                 if state["save_started"]:
                     outcome = ("check", "저장 클릭 후 완료를 확인하지 못했습니다. 중복 등록을 막기 위해 PC의 올바로 목록에서 확인하세요.")
