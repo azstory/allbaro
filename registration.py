@@ -360,10 +360,13 @@ def find_form(context, state):
         page = next((page for page in portal_pages(context) if signed_in(page)), None)
         if page is None:
             raise ValueError("PC 전용 Chrome에서 올바로 로그인 상태를 확인하지 못했습니다. 도우미에서 다시 로그인해주세요.")
-        page.goto(urljoin(page.url, WEIGHING_PATH), wait_until="domcontentloaded", timeout=15000)
+        page.goto(urljoin(page.url, WEIGHING_PATH), wait_until="commit", timeout=20000)
         if LOGIN_PATH.search(page.url):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
-        entry = wait_for_portal_items(lambda: weighing_entries([page]))
+        state["step"] = "목록의 대체전송입력 버튼 확인"
+        entry = wait_for_portal_items(lambda: weighing_entries([page]), timeout=15)
+        if not entry and LOGIN_PATH.search(page.url):
+            raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
         if not entry and not any(weighing_frames(page)):
             state["step"] = "올바로 메인 화면에서 현장정보 메뉴 열기"
             entry = open_weighing_from_menu(context, page)
