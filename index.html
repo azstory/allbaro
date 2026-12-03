@@ -64,7 +64,7 @@
         <label>올바로 비밀번호 <input id="allbaro-password" name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
       </div>
       <button id="login-button" type="submit">로그인</button>
-      <label><input id="auto-login" type="checkbox"> 이 브라우저에서 자동 로그인</label>
+      <label><input id="auto-login" type="checkbox"> 이 브라우저에서 PC에 저장한 정보로 자동 로그인</label>
       <p id="login-status" role="status"></p>
     </form>
   </section>
@@ -515,10 +515,10 @@ function showConnection(element, message, state) {
 const autoLogin = el("auto-login");
 let autoLoginAttempted = false;
 try {
-  autoLogin.checked = localStorage.getItem("allbaro-auto-login") === "on";
+  autoLogin.checked = localStorage.getItem("allbaro-server-login") === "on";
 } catch {}
 autoLogin.addEventListener("change", () => {
-  try { localStorage.setItem("allbaro-auto-login", autoLogin.checked ? "on" : "off"); } catch {}
+  try { localStorage.setItem("allbaro-server-login", autoLogin.checked ? "on" : "off"); } catch {}
   if (autoLogin.checked) refreshConnection();
 });
 
@@ -536,11 +536,11 @@ async function refreshConnection() {
     }
     const health = await response.json();
     const {login} = health;
+    if (login === "confirmed") autoLoginAttempted = false;
     if (login === "required" && autoLogin.checked && !autoLoginAttempted &&
-        !el("login-button").disabled && window.isSecureContext &&
-        el("allbaro-login").checkValidity()) {
+        !el("login-button").disabled && window.isSecureContext) {
       autoLoginAttempted = true;
-      el("allbaro-login").requestSubmit();
+      submitLogin(true);
     }
     const stamp = el("update-stamp");
     const applied = health.applied_at ? new Date(health.applied_at) : null;
@@ -571,6 +571,10 @@ window.addEventListener("online", refreshConnection);
 
 el("allbaro-login").addEventListener("submit", async event => {
   event.preventDefault();
+  submitLogin(false);
+});
+
+async function submitLogin(resume) {
   const button = el("login-button");
   const display = el("login-status");
   if (!window.isSecureContext && location.hostname !== "127.0.0.1") {
@@ -582,11 +586,14 @@ el("allbaro-login").addEventListener("submit", async event => {
   display.textContent = "PC 전용 Chrome으로 로그인 요청을 보내는 중입니다.";
   try {
     const headers = {"Content-Type":"application/json"};
-    const body = JSON.stringify({username:el("allbaro-user").value.trim(), password:el("allbaro-password").value});
+    const body = JSON.stringify(resume ? {resume:true} : {
+      username:el("allbaro-user").value.trim(), password:el("allbaro-password").value, remember:autoLogin.checked
+    });
     let response = await fetch("./api/login",{method:"POST",headers,body,redirect:"error"});
     let result = await response.json();
     if (!response.ok) {
-      display.textContent = result.error || "로그인 요청을 받지 못했습니다.";
+      display.textContent = resume && response.status === 404 ? "PC에 저장하려면 아이디와 비밀번호로 한 번 로그인하세요." :
+        result.error || "로그인 요청을 받지 못했습니다.";
       return;
     }
     const id = result.id;
@@ -606,7 +613,7 @@ el("allbaro-login").addEventListener("submit", async event => {
     button.disabled = false;
     refreshConnection();
   }
-});
+}
 
 el("register").addEventListener("click", async () => {
   const control = el("register");
