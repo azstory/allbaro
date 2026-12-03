@@ -328,12 +328,20 @@ def open_weighing_from_menu(context, page):
     return wait_for_portal_items(find_entries)
 
 
+def weighing_form_ready(page):
+    heading = page.get_by_role("heading", name=re.compile(r"^\s*대체전송\s*입력\s*$"))
+    kind = page.get_by_text(re.compile(r"^\s*공인\s*계량시설\s*계량\s*정보\s*$"))
+    return any(item.is_visible() for item in heading.all()) and any(
+        item.is_visible() for item in kind.all())
+
+
 def find_form(context, state):
     state["step"] = "올바로 입력창 찾기"
     def forms():
         # Give Playwright a browser round trip to receive popup and navigation events.
         context.cookies()
-        return [page for page in portal_pages(context) if POPUP.search(page.url)]
+        return [page for page in portal_pages(context)
+                if POPUP.search(page.url) and weighing_form_ready(page)]
 
     open_forms = forms()
     if len(open_forms) == 1:
@@ -398,6 +406,11 @@ def find_form(context, state):
         confirmations[0].click(timeout=5000, no_wait_after=True)
 
     open_forms = wait_for_portal_items(forms, timeout=15) if confirmations else forms()
+    if not open_forms and confirmations:
+        portal_inputs = [tab for tab in portal_pages(context) if POPUP.search(tab.url)]
+        if portal_inputs:
+            raise ValueError("올바로 입력창 주소는 열렸지만 대체전송 양식이 표시되지 않았습니다. PC 전용 Chrome의 입력창 화면을 확인해주세요.")
+        raise ValueError("올바로 안내 확인 후 대체전송 입력창이 열리지 않았습니다.")
     if not open_forms:
         state["step"] = "공식 대체전송 입력창 직접 열기"
         direct_form = open_weighing_input(context, page)
