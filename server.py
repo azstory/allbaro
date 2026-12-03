@@ -448,6 +448,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.respond(202, state)
 
+    def lookup_registration(self):
+        registry = self.registration_access()
+        if not registry:
+            return
+        size = self.headers.get("Content-Length", "")
+        if (self.headers.get("Content-Type") != "application/json" or not size.isascii()
+                or not size.isdigit() or len(size) > 4 or not 0 < int(size) <= 2048):
+            self.respond(400, {"error": "조회 조건을 읽지 못했습니다."})
+            return
+        try:
+            inputs = json.loads(self.rfile.read(int(size)))
+            date, vehicle, measured = (inputs[key].strip() for key in ("date", "vehicle", "time"))
+            if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
+                raise ValueError("계량 날짜를 입력하세요.")
+            datetime.date.fromisoformat(date)
+            vehicle = re.sub(r"[\s-]", "", vehicle)
+            if not re.fullmatch(r"\d{4}|(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", vehicle):
+                raise ValueError("차량번호 전체 또는 끝 네 자리를 입력하세요.")
+            if measured and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", measured):
+                raise ValueError("계량 시각을 확인하세요.")
+            state = registry.enqueue_edit({"date": date, "vehicle": vehicle, "time": measured})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.respond(400, {"error": "조회 조건과 올바로 로그인 상태를 확인하세요."})
+            return
+        self.respond(202, state)
+
     def submit_login(self):
         sessions = self.server.registration
         if not sessions:
@@ -491,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(202, state, cookie=cookie)
 
     def do_POST(self):
+        if self.path == "/api/registration-lookup":
+            self.lookup_registration()
+            return
         if self.path == "/api/login":
             self.submit_login()
             return
