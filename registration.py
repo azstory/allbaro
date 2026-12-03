@@ -411,11 +411,20 @@ def stopped_message(error, step):
 def submit(context, fields, image, state):
     page = find_form(context, state)
     state["step"] = "공인계량시설 계량정보 선택"
-    kind = page.get_by_role("radio", name="공인계량시설 계량정보", exact=True)
-    if kind.count() != 1 or not kind.is_checked():
-        only(page.get_by_text("공인계량시설 계량정보", exact=True), "공인계량시설 계량정보").click()
-        page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까")).wait_for(state="visible", timeout=5000)
-        button(page, "확인").click()
+    kind = page.locator("input#subSendTypeClsW[type=radio][value=weight]")
+    change = page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까"))
+    if change.is_visible() or not kind.is_checked():
+        if not change.is_visible():
+            only(page.locator('label[for="subSendTypeClsW"]').filter(
+                has_text="공인계량시설 계량정보"), "공인계량시설 계량정보").click()
+            change.wait_for(state="visible", timeout=5000)
+        panel = change.locator("xpath=ancestor::*[.//button[normalize-space(.)='확인']][1]")
+        button(panel, "확인").click()
+        change.wait_for(state="hidden", timeout=5000)
+    page.get_by_role("rowheader", name=re.compile(r"^\s*총중량\s*[*＊]?\s*$")).wait_for(
+        state="visible", timeout=6000)
+    if not kind.is_checked():
+        raise ValueError("공인계량시설 계량정보 선택을 확인하지 못했습니다.")
     state["step"] = "계량일시와 인수일자 입력"
     measured = row(page, "계량일시")
     set_value(only(measured.locator(CONTROL), "계량 날짜"), fields["date"])
