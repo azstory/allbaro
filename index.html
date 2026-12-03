@@ -6,65 +6,93 @@
 <title>올바로 계량증명서 입력</title>
 <meta name="description" content="계량증명서 사진에서 계량일시·차량번호·총중량을 읽어 대체전송 입력을 돕습니다.">
 <style>
-  *{box-sizing:border-box}
-  body{font:16px/1.55 system-ui,sans-serif;margin:0;color:#172d40;background:#eef3f8}
-  main{max-width:740px;margin:auto;padding:24px 16px 40px}
-  h1{font-size:clamp(20px,4vw,26px);margin:0;letter-spacing:-.035em}h2{font-size:19px;margin:0 0 10px}
-  section{margin:14px 0;background:#fff;border:1px solid #d8e1e8;border-radius:14px;padding:20px;box-shadow:0 2px 6px #172d4009}
-  p{margin:8px 0}a{color:#005a9c}
-  img{display:block;max-width:100%;max-height:230px;margin:12px auto;border-radius:6px}img[hidden]{display:none}
-  .fields>label{min-width:0}input[type=date],input[type=time]{display:block;min-width:0;-webkit-appearance:none}
-  .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}
-  label{display:grid;gap:4px}
-  input,button,textarea{font:inherit}
-  input:not([type=file]):not([type=checkbox]),textarea{width:100%;padding:8px;border:1px solid #aabac7;border-radius:6px}
-  button{border:0;background:#005a9c;color:#fff;padding:9px 13px;border-radius:6px;cursor:pointer}
-  textarea{height:74px;margin-top:8px;resize:vertical;font:13px/1.4 monospace}
-  .app-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:16px 20px;
-    border-radius:14px;background:#14314d;color:#fff}
-  .version{border:1px solid #7895af;padding:2px 7px;border-radius:6px;font-size:.75rem;font-weight:600}
-  .login-actions{display:flex;flex-wrap:wrap;gap:8px}
-  .remember-account{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:.9rem;color:#34495b}
-  .remember-account input{width:16px;height:16px;margin:0;accent-color:#005a9c}
-  .secondary{background:#e7eff7;color:#164568}
-  button:disabled{opacity:.58;cursor:wait}
-  #update-stamp{font-size:.8rem}
-  [role=status]:empty{display:none}
-  summary{cursor:pointer;color:#005a9c}
-  .transfer-form{padding:0;overflow:hidden}
-  .transfer-header{padding:18px 20px;background:#eaf3fc;border-bottom:1px solid #d8e1e8}
-  .transfer-header h2,.attachment h3{margin:0}
-  .transfer-header p,.hint{margin:6px 0 0;color:#43586b}
-  .transfer-body{padding:0 20px 18px}
-  .transfer-row{display:grid;grid-template-columns:115px minmax(0,1fr);align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #e2e9ef}
-  .transfer-row>label,.transfer-row>span:first-child{font-weight:600}
-  .measure-time{display:grid;grid-template-columns:1.15fr 1fr;gap:8px;min-width:0}
-  .measure-time input{min-width:0}
-  #manifest-number{background:#f4f7fa;color:#34495b}
-  .attachment{padding:16px 0 12px}
-  .attachment input[type=file]{margin-top:8px;max-width:100%}
-  .attachment table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.88rem}
-  .attachment th,.attachment td{text-align:left;padding:8px;border-bottom:1px solid #d8e1e8;overflow-wrap:anywhere}
-  .attachment th{background:#edf3f9}
-  .transfer-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  [hidden]{display:none!important}
-  @media(max-width:480px){main{padding-top:14px}.fields{grid-template-columns:1fr}.transfer-header{padding:14px}.transfer-body{padding:0 14px 14px}
-    .transfer-row{grid-template-columns:minmax(0,1fr);gap:4px}.measure-time{grid-template-columns:1fr 1fr}}
-  .connection-status{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-  .connection-status span{padding:5px 9px;border-radius:6px;background:#edf2f7;color:#334a5d;font-size:.875rem;font-weight:600}
-  .connection-status .confirmed{background:#e3f3ea;color:#155b37}
-  .connection-status .unavailable{background:#fff1db;color:#724b08}
+  :root { color-scheme:light; --ink:#182a40; --muted:#526579; --line:#dce5ee; --accent:#15579d; }
+  * { box-sizing:border-box }
+  body { margin:0; background:#edf2f7; color:var(--ink); font:15px/1.55 system-ui,sans-serif }
+  main { max-width:1120px; padding:24px 20px 36px; margin:auto }
+  .app-header { background:#122a45; color:white; padding:18px 22px; border-radius:14px;
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px }
+  .app-title,.connection-status,.login-actions,.transfer-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+  h1 { font-size:clamp(19px,4vw,25px); letter-spacing:-.04em; margin:0 }
+  h2,h3,p { margin:0 }
+  h2 { font-size:18px }
+  h3 { font-size:15px }
+  .version { border:1px solid #687f99; color:#e4edf7; border-radius:5px; padding:1px 7px; font-size:.75rem }
+  .connection-status span { padding:4px 8px; background:#304963; color:#f4f7fb; border-radius:6px; font-size:.78rem }
+  .connection-status .confirmed { background:#dff5e9; color:#135137 }
+  .connection-status .unavailable { background:#fff0d8; color:#774900 }
+  section { margin-top:14px; border:1px solid var(--line); border-radius:14px; background:#fff; box-shadow:0 2px 5px #1833510a }
+  .account-panel { padding:16px 20px; display:grid; grid-template-columns: minmax(0,1fr) auto; gap:6px 12px }
+  #update-stamp { grid-column:2; grid-row:1; align-self:center; font-size:.78rem }
+  #allbaro-login { grid-column:1 / -1 }
+  .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:8px 0 10px }
+  label { display:grid; gap:4px }
+  input,button,textarea { font:inherit }
+  input:not([type=file]):not([type=checkbox]),textarea { width:100%; min-width:0; min-height:42px; border:1px solid #aec0d1;
+    padding:8px 10px; border-radius:7px; background:#fff; color:var(--ink) }
+  input[type=date],input[type=time] { display:block; -webkit-appearance:none }
+  input:focus-visible,button:focus-visible,summary:focus-visible,textarea:focus-visible { outline:2px solid #246bc0; outline-offset:2px }
+  button { min-height:40px; border:1px solid transparent; border-radius:7px; background:var(--accent); color:#fff;
+    padding:8px 13px; font-weight:650; cursor:pointer }
+  button.secondary { background:#edf4fa; border-color:#cdddec; color:#174974 }
+  button:disabled { opacity:.58; cursor:wait }
+  .remember-account { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--muted); font-size:.875rem }
+  .remember-account input { width:16px; height:16px; margin:0; accent-color:var(--accent) }
+  .transfer-form { overflow:hidden }
+  .transfer-header { padding:14px 20px; border-bottom:1px solid var(--line); background:#f8fafc;
+    display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 14px }
+  .transfer-header p,.hint { color:var(--muted); font-size:.875rem }
+  .transfer-body { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); align-items:start }
+  .measurement-panel,.photo-panel { min-width:0; padding:16px 20px }
+  .photo-panel { border-left:1px solid var(--line); background:#f8fafc; min-height:100% }
+  .transfer-row { display:grid; grid-template-columns:106px minmax(0,1fr); align-items:start; gap:8px;
+    padding:11px 0; border-bottom:1px solid var(--line) }
+  .transfer-row:first-child { padding-top:0 }
+  .transfer-row:last-child { border-bottom:0 }
+  .transfer-row > label { padding-top:9px; font-weight:650 }
+  .measure-time { display:grid; grid-template-columns:1.2fr 1fr; gap:8px; min-width:0 }
+  .hint { margin-top:4px }
+  #manifest-number { background:#f1f5f9 }
+  .attachment input[type=file] { display:block; max-width:100%; margin:10px 0 }
+  input[type=file]::file-selector-button { background:white; border:1px solid #aec0d1; border-radius:6px;
+    color:var(--ink); font:inherit; padding:5px 9px; margin-right:8px; cursor:pointer }
+  .attachment table { width:100%; border-collapse:collapse; font-size:.85rem; margin:8px 0 }
+  .attachment th,.attachment td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+  .attachment th { background:#ebf1f7 }
+  img { display:block; max-width:100%; max-height:275px; margin:12px auto; border-radius:7px }
+  .transfer-actions { margin-top:14px }
+  [role=status]:not(:empty) { margin-top:8px }
+  #registration-status:not(:empty) { padding:9px 11px; background:#e9f1fa; border-radius:7px; overflow-wrap:anywhere }
+  details, #evidence, #status { margin-top:8px; font-size:.875rem }
+  summary { color:#174974; cursor:pointer }
+  textarea { margin-top:8px; resize:vertical }
+  [hidden],[role=status]:empty { display:none!important }
+  @media(max-width:760px) {
+    .transfer-body { grid-template-columns:minmax(0,1fr) }
+    .photo-panel { border-left:0; border-top:1px solid var(--line) }
+  }
+  @media(max-width:480px) {
+    main { padding:12px 10px 24px }
+    .app-header,.account-panel,.transfer-header,.measurement-panel,.photo-panel { padding:13px }
+    .account-panel { grid-template-columns:minmax(0,1fr) }
+    #update-stamp { grid-column:1; grid-row:auto }
+    .fields { grid-template-columns:minmax(0,1fr) }
+    .transfer-row { grid-template-columns:minmax(0,1fr); gap:4px }
+    .transfer-row > label { padding-top:0 }
+  }
 </style>
 </head>
 <body>
 <main>
-  <header class="app-header"><h1>올바로 계량증명서 입력</h1><span class="version">v1.0</span></header>
-  <section>
-    <h2>올바로 로그인</h2>
+  <header class="app-header">
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.0</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
     </div>
+  </header>
+  <section class="account-panel" aria-labelledby="account-title">
+    <h2 id="account-title">올바로 로그인</h2>
     <p id="update-stamp" class="hint" hidden></p>
     <form id="allbaro-login" autocomplete="on">
       <div class="fields">
@@ -85,6 +113,7 @@
       <p>공인계량시설 계량정보</p>
     </header>
     <div class="transfer-body">
+      <div class="measurement-panel">
       <div class="transfer-row">
         <label for="date">계량일시</label>
         <div class="measure-time">
@@ -111,6 +140,8 @@
         <div><input id="manifest-number" type="text" readonly placeholder="자동 등록 중 조회" aria-describedby="manifest-hint">
           <p id="manifest-hint" class="hint">일치하는 인계서를 찾으면 여기에 표시됩니다.</p></div>
       </div>
+      </div>
+      <div class="photo-panel">
       <div class="attachment">
         <h3><label for="photo">계량증명서 첨부</label></h3>
         <input id="photo" type="file" accept=".jpg,.jpeg,.png">
@@ -139,6 +170,7 @@
       <textarea id="receipt-text" rows="5"></textarea>
       <button type="button" id="apply-text">텍스트에서 값 채우기</button>
     </details>
+      </div>
     </div>
   </section>
 </main>
