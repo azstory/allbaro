@@ -378,16 +378,15 @@ async function numericOCR(photo, signal, report) {
     workerPath:new URL("worker.min.js", assets).href,
     corePath:new URL("tesseract-core-lstm.js", assets).href,
     langPath:assets.href,
-    workerBlobURL:false,
-    cacheMethod:"none"
+    workerBlobURL:false
   });
   try {
     const checked = new Map();
     const passes = [
       {mode:"11", region:[0, 0, 1, 1]},
-      {mode:"6"},
       {mode:"11", region:[0.10, 0.25, 0.88, 0.53]},
-      {mode:"11", region:[0.05, 0.40, 0.89, 0.39]}
+      {mode:"11", region:[0.05, 0.40, 0.89, 0.39]},
+      {mode:"6"}
     ];
     for (const {mode, region} of passes) {
       if (signal.aborted) return null;
@@ -409,7 +408,7 @@ async function numericOCR(photo, signal, report) {
       const key = found.gross + "/" + found.time;
       checked.set(key, {found, count:(checked.get(key)?.count || 0) + 1});
       if (checked.size > 1) return {conflict:true};
-      if (checked.get(key).count === 2) return found;
+      if (variants.length === 2 || checked.get(key).count === 2) return found;
     }
     return checked.size === 1 ? [...checked.values()][0].found : null;
   } finally {
