@@ -93,7 +93,8 @@ def select_option(select, matches, label):
     return text
 
 
-def choose_manifest(page, fields, vehicle):
+def choose_manifest(page, fields, vehicle, state):
+    state["step"] = '인계서 조회창 열기'
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
     if number.input_value().strip():
@@ -103,6 +104,7 @@ def choose_manifest(page, fields, vehicle):
         button(manifest, "조회").click()
     title.wait_for(state="visible", timeout=8000)
 
+    state['step'] = '인계서 조회 결과 읽기'
     # Grid widgets may render header and data rows in different tables.
     rows = page.locator("tr, [role=row]")
     read_grid = r"""(rows) => {
@@ -144,20 +146,28 @@ def choose_manifest(page, fields, vehicle):
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
     record = records[matches[0]]
+    state["step"] = "일치하는 인계서 행 체크"
     control = rows.nth(record["index"]).locator(
         ":scope > :is(td, th, [role=cell], [role=gridcell], [role=columnheader])"
     ).nth(record["select"])
-    if control.locator('input[type=checkbox]').count() == 1:
-        control.locator('input[type=checkbox]').check()
+    native = control.locator('input[type=checkbox]')
+    if native.count() == 1 and native.is_visible():
+        if not native.is_checked():
+            native.click()
     elif control.get_attribute("aria-checked") != "true":
         checkbox = control.locator('[role=checkbox], [aria-checked]')
-        if checkbox.count() != 1:
+        if checkbox.count() != 1 or not checkbox.is_visible():
             control.click()
         elif checkbox.get_attribute("aria-checked") != "true":
             checkbox.click()
-    button(page, "선택").click()
+    if native.count() == 1 and not native.is_checked():
+        raise ValueError("일치한 인계서 행을 찾았지만 체크 상태가 반영되지 않았습니다.")
+    state["step"] = "인계서 조회창의 선택 버튼 누르기"
+    panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
+    button(panel, "선택").click()
     selected = record["number"]
-    if number.input_value().strip() != selected:
+    state["step"] = "인계서번호 입력 반영 확인"
+    if not wait_for_portal_items(lambda: [selected] if number.input_value().strip() == selected else [], timeout=4):
         raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
     return selected
 
@@ -462,7 +472,7 @@ def submit(context, fields, image, state):
     state["step"] = "총중량 입력"
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
     state["step"] = "인계서 조회 및 선택"
-    state["manifest_number"] = choose_manifest(page, fields, plate(chosen))
+    state["manifest_number"] = choose_manifest(page, fields, plate(chosen), state)
     state["step"] = "계량증명서 첨부"
     png = image.startswith(b"\x89PNG")
     filename = "allbaro-" + state["id"][:12] + (".png" if png else ".jpg")
