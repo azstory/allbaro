@@ -218,6 +218,25 @@ def wait_for_portal_items(find, timeout=8):
         time.sleep(0.2)
 
 
+def weighing_diagnostics(page):
+    mode = "목록 화면 미확인"
+    official_frames = [frame for frame in page.frames if SITE.match(frame.url)]
+    if any(weighing_frames(page)):
+        mode = "목록 주소 또는 제목 확인"
+    routes = []
+    matches = 0
+    for frame in official_frames:
+        filename = urlsplit(frame.url).path.rsplit("/", 1)[-1]
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,79}\.do", filename) and filename not in routes:
+            routes.append(filename)
+        matches += frame.locator("body").evaluate_all(r"""bodies => bodies.reduce((count, body) => {
+            const text = body.textContent.replace(/[\s\u200b\ufeff]/g, '');
+            return count + (text.match(/대체전송입력/g) || []).length;
+        }, 0)""")
+    route = ", ".join(routes[:4]) or "확인 불가"
+    return f"PC 전용 Chrome 진단: {mode} · 경로 {route} · 페이지 원문에서 버튼명 {matches}회."
+
+
 def find_form(context, state):
     state["step"] = "올바로 입력창 찾기"
     def forms():
@@ -244,8 +263,8 @@ def find_form(context, state):
         if LOGIN_PATH.search(page.url):
             raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
         entry = wait_for_portal_items(lambda: weighing_entries([page]))
-        if not entry and not any(weighing_frames(page)):
-            raise ValueError("PC 전용 Chrome이 ‘영상정보 및 계량값’ 목록에 도달하지 못했습니다. 열린 올바로 화면에 로그인이나 권한 안내가 표시되는지 확인해주세요.")
+        if not entry:
+            raise ValueError("‘대체전송입력’ 버튼이 보이지 않습니다. " + weighing_diagnostics(page))
     if len(entry) != 1:
         raise ValueError(f"올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다. 확인된 버튼: {len(entry)}개.")
     state["step"] = "대체전송입력 열기"
