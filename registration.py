@@ -161,7 +161,30 @@ def choose_manifest(page, fields, vehicle, state):
         time.sleep(0.2)
         records = rows.evaluate_all(read_grid)
     if not records:
-        raise ValueError("올바로 조회창에서 인계서 결과 행을 읽지 못했습니다.")
+        grid_info = title.evaluate(r"""element => {
+            const normalize = text => (text || '').replace(/\s/g, '');
+            let dialog = element.parentElement;
+            while (dialog && ![...dialog.querySelectorAll('a, button')].some(
+                button => normalize(button.textContent) === '선택')) dialog = dialog.parentElement;
+            dialog ||= document.body;
+            const nodes = [...dialog.querySelectorAll('*')];
+            const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+            const count = selector => [...dialog.querySelectorAll(selector)].filter(visible).length;
+            const classes = [...new Set(nodes.flatMap(node => [...node.classList])
+                .filter(name => /grid|sheet|wijmo|realgrid|tui|ag-row|dhx|x-grid/i.test(name) &&
+                    /^[A-Za-z0-9_-]{1,45}$/.test(name)))].slice(0, 8);
+            const headings = ['인계번호', '인수일자', '차량번호'].filter(label =>
+                nodes.some(node => visible(node) && normalize(node.textContent) === label));
+            return {
+                rows: count('tr, [role=row]'), frames: count('iframe'), canvases: count('canvas'),
+                headings: headings.join('/') || '없음', classes: classes.join('/') || '없음'
+            };
+        }""")
+        raise ValueError(
+            f"조회 결과 행을 읽지 못했습니다. 표 행 {grid_info['rows']}개 · "
+            f"프레임 {grid_info['frames']}개 · 캔버스 {grid_info['canvases']}개 · "
+            f"확인된 열 {grid_info['headings']} · 그리드 구조 {grid_info['classes']}."
+        )
     matches = matching_rows(records, fields["received"], vehicle)
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
