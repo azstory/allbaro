@@ -1,4 +1,8 @@
 import argparse
+import hashlib
+import os
+import subprocess
+import tempfile
 import secrets
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -187,6 +191,64 @@ def ocr_asset(name):
             partial.replace(cache)
         return cache.read_bytes(), mime
 
+REMEMBER_SECONDS = 30 * 86400
+
+
+def credential_file(token):
+    if not token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return None
+    folder = os.environ.get("LOCALAPPDATA")
+    if os.name != "nt" or not folder:
+        return None
+    key = hashlib.sha256(token.encode("ascii")).hexdigest()
+    return Path(folder) / "Allbaro" / "credentials" / key
+
+
+def protect_credentials(data, decrypt=False):
+    action = "Unprotect" if decrypt else "Protect"
+    script = (
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Security; "
+        "$data=[Convert]::FromBase64String([Console]::ReadLine()); "
+        f"$out=[System.Security.Cryptography.ProtectedData]::{action}($data,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser); "
+        "[Console]::Write([Convert]::ToBase64String($out))"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        input=base64.b64encode(data) + b"\n", stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, check=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    return base64.b64decode(result.stdout, validate=True)
+
+
+def load_credentials(token):
+    path = credential_file(token)
+    if path is None:
+        return None
+    try:
+        if time.time() - path.stat().st_mtime >= REMEMBER_SECONDS:
+            path.unlink(missing_ok=True)
+            return None
+        data = json.loads(protect_credentials(path.read_bytes(), decrypt=True))
+        return data["username"], data["password"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
+def remember_credentials(token, fields):
+    path = credential_file(token)
+    if path is None:
+        raise OSError("Windows credential storage unavailable")
+    payload = protect_credentials(json.dumps(fields).encode("utf-8"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        output.write(payload)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class Sessions:
     def __init__(self):
         self.lock = threading.Lock()
@@ -204,7 +266,7 @@ class Sessions:
                 return entry
             return None
 
-    def login(self, token, username, password):
+    def login(self, token, username, password, remember=False):
         with self.lock:
             now = time.monotonic()
             self.items = {key: entry for key, entry in self.items.items() if not entry.stop.is_set()}
@@ -215,13 +277,15 @@ class Sessions:
             entry = self.items.get(token)
             if entry:
                 entry.last_used = now
-                state = entry.enqueue_login(username, password)
+                state = entry.enqueue_login(username, password, remember=(lambda fields: remember_credentials(token, fields)) if remember else None)
             else:
                 if len(self.workers) >= 3:
                     raise ValueError("올바로 브라우저 세션이 모두 사용 중입니다. 잠시 뒤 다시 시도하세요.")
-                token = secrets.token_urlsafe(32)
+                if not token or credential_file(token) is None or not credential_file(token).is_file():
+                    token = secrets.token_urlsafe(32)
                 entry = Registration()
-                state = entry.enqueue_login(username, password, starting=True)
+                state = entry.enqueue_login(username, password, starting=True,
+                                            remember=(lambda fields: remember_credentials(token, fields)) if remember else None)
                 self.items[token] = entry
                 worker = threading.Thread(target=entry.run, daemon=True)
                 worker.start()
@@ -379,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(image) > MAX_BYTES or not image.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
                 raise ValueError("12MB 이하의 JPG 또는 PNG가 필요합니다.")
             state = registry.enqueue(fields, image)
-        except (ValueError, TypeError, KeyError) as error:
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
             self.respond(400, {"error": str(error) if isinstance(error, ValueError) else "등록 요청을 읽지 못했습니다."})
             return
         self.respond(202, state)
@@ -400,16 +464,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(self.rfile.read(int(size)))
-            username, password = data["username"], data["password"]
+            resume = data.get("resume") is True
+            remember = data.get("remember") is True
+            token = self.session_token()
+            if resume:
+                saved = load_credentials(token)
+                if saved is None:
+                    self.respond(404, {"error": "이 브라우저에 연결된 저장 로그인이 없습니다."})
+                    return
+                username, password = saved
+            else:
+                username, password = data["username"], data["password"]
             if not isinstance(username, str) or not isinstance(password, str) or not (
                 0 < len(username) <= 128 and 0 < len(password) <= 256
             ):
                 raise ValueError("아이디와 비밀번호를 입력하세요.")
-            token, state = sessions.login(self.session_token(), username, password)
+            token, state = sessions.login(token, username, password, remember=remember and not resume)
         except (ValueError, TypeError, KeyError) as error:
             self.respond(400, {"error": str(error) if isinstance(error, ValueError) else "로그인 요청을 읽지 못했습니다."})
             return
         cookie = f"allbaro_session={token}; Path=/; HttpOnly; SameSite=Strict"
+        if remember or resume:
+            cookie += f"; Max-Age={REMEMBER_SECONDS}"
         if not local:
             cookie += "; Secure"
         self.respond(202, state, cookie=cookie)
