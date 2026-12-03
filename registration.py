@@ -427,19 +427,38 @@ def submit(context, fields, image, state):
         raise ValueError("공인계량시설 계량정보 선택을 확인하지 못했습니다.")
     state["step"] = "계량일시와 인수일자 입력"
     measured = row(page, "계량일시")
-    set_value(only(measured.locator(CONTROL), "계량 날짜"), fields["date"])
-    set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), fields["received"])
+    measurement_date = only(measured.locator(CONTROL), "계량 날짜")
+    received_date = only(row(page, "인수일자").locator(CONTROL), "인수일자")
+    set_value(measurement_date, fields["date"])
+    set_value(received_date, fields["received"])
     selects = [item for item in measured.locator("select").all() if item.is_visible()]
     if len(selects) != 2:
         raise ValueError("계량 시각 입력칸을 확인하지 못했습니다.")
     for control, value, label in zip(selects, fields["time"].split(":"), ("시", "분")):
         select_option(control, lambda code, name: any(
             item.isdigit() and int(item) == int(value) for item in (code, name)), label)
+
+    def verify_dates():
+        actual = measurement_date.input_value(), received_date.input_value()
+        if actual != (fields["date"], fields["received"]):
+            raise ValueError(f"올바로 날짜가 요청값과 다릅니다. 화면 계량일 {actual[0]}, 인수일 {actual[1]}.")
+
     state["step"] = "차량번호 선택"
     vehicle = fields["vehicle"]
-    chosen = select_option(only(row(page, "차량번호").locator("select"), "차량번호"),
-                           lambda code, name: plate(name) == vehicle or
-                           (len(vehicle) == 4 and plate(name).endswith(vehicle)), "차량번호")
+    vehicle_list = only(row(page, "차량번호").locator("select"), "차량번호")
+
+    def candidates():
+        options = vehicle_list.locator("option").evaluate_all(
+            "(items) => items.filter(item => item.value && !item.disabled).map(item => item.text.trim())")
+        return [name for name in options if plate(name) == vehicle or
+                (re.fullmatch(r"\d{4}", vehicle) and plate(name).endswith(vehicle))]
+
+    matches = wait_for_portal_items(candidates, timeout=5)
+    verify_dates()
+    if len(matches) != 1:
+        raise ValueError(f"계량일 {fields['date']}, 인수일 {fields['received']} 입력을 확인했습니다. "
+                         f"차량번호 {vehicle}와 일치하는 목록 항목이 {len(matches)}개라 등록을 멈췄습니다.")
+    chosen = select_option(vehicle_list, lambda code, name: name == matches[0], "차량번호")
     state["step"] = "총중량 입력"
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
     state["step"] = "인계서 조회 및 선택"
@@ -456,6 +475,7 @@ def submit(context, fields, image, state):
             button(page, "추가").click()
         choice.value.set_files(payload)
     page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
+    verify_dates()
     state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
