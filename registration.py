@@ -361,16 +361,31 @@ def find_form(context, state):
     if len(entry) != 1:
         raise ValueError(f"올바로 ‘영상정보 및 계량값’ 화면에서 ‘대체전송입력’ 버튼을 하나로 확인하지 못했습니다. 확인된 버튼: {len(entry)}개.")
     state["step"] = "대체전송입력 열기"
-    entry[0].click(timeout=5000)
 
-    def forms_or_notice():
+    def notice_buttons():
+        buttons = []
         for tab in portal_pages(context):
             notice = tab.get_by_text("전송장치에 장애(CCTV, 계량값 자동전송 오류 등)가 발생한 경우 사용 가능합니다.", exact=True)
-            if any(item.is_visible() for item in notice.all()):
-                raise ValueError("올바로 안내: 전송장치에 장애(CCTV, 계량값 자동전송 오류 등)가 발생한 경우에만 대체전송을 사용할 수 있습니다. 안내 확인 단계에서 등록을 멈췄습니다.")
-        return forms()
+            for text in notice.all():
+                if not text.is_visible():
+                    continue
+                panel = text.locator("xpath=ancestor::*[.//button[normalize-space(.)='확인']][1]")
+                confirm = panel.get_by_role("button", name="확인", exact=True)
+                buttons.append(only(confirm, "대체전송 안내 확인"))
+        return buttons
 
-    open_forms = wait_for_portal_items(forms_or_notice)
+    confirmations = notice_buttons()
+    if not confirmations:
+        entry[0].click(timeout=5000)
+        wait_for_portal_items(lambda: forms() or notice_buttons())
+        confirmations = notice_buttons()
+    if confirmations:
+        if len(confirmations) != 1:
+            raise ValueError("대체전송 안내창의 확인 버튼을 하나로 확인하지 못했습니다.")
+        state["step"] = "대체전송 안내 확인"
+        confirmations[0].click(timeout=5000)
+
+    open_forms = wait_for_portal_items(forms) if confirmations else forms()
     if not open_forms:
         state["step"] = "공식 대체전송 입력창 직접 열기"
         direct_form = open_weighing_input(context, page)
