@@ -258,7 +258,31 @@ def open_weighing_input(context, list_page):
             page.close()
 
 
+def dismiss_home_notices(page):
+    # The home notices pair a one-day checkbox with their own close control.
+    page.locator("body").evaluate(r"""body => {
+        const normalize = text => (text || '').replace(/\s/g, '');
+        const controls = body.querySelectorAll('button, a, input[type=button], [role=button]');
+        for (const control of controls) {
+            if (!control.getClientRects().length ||
+                normalize(control.value || control.textContent) !== '닫기') continue;
+            for (let footer = control.parentElement; footer && footer !== body; footer = footer.parentElement) {
+                if (!footer.querySelector('input[type=checkbox]')) continue;
+                const label = normalize(footer.textContent);
+                if (label === '하루동안이창을열지않습니다.' ||
+                    label === '하루동안이창을열지않습니다.닫기' ||
+                    label === '닫기하루동안이창을열지않습니다.') {
+                    control.click();
+                }
+                break;
+            }
+        }
+    }""")
+
+
 def open_weighing_from_menu(context, page):
+    dismiss_home_notices(page)
+
     def visible_menu(label):
         return [item for item in page.get_by_text(label, exact=True).all() if item.is_visible()]
 
