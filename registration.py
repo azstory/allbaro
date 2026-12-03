@@ -11,8 +11,8 @@ from urllib.parse import urljoin, urlsplit
 LOGIN = "https://www.allbaro.or.kr/siren/cc/li/idxCcLiIgtSirenLgn.do"
 SITE = re.compile(r"^https://(?:www\.)?allbaro\.or\.kr/siren/")
 POPUP = re.compile(r"/cc/ee/ccee[il]oteqpmnsubsendpop\.do(?:[?#]|$)", re.I)
-INPUT_PATH = "/siren/cc/ee/ccEelotEqpmnSubSendPop.do"
-WEIGHING_PATH = "/siren/cc/ee/idxCcEelotEqpmnSttusList.do"
+INPUT_PATH = "/siren/cc/ee/ccEeIotEqpmnSubSendPop.do"
+WEIGHING_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusList.do"
 CONTROL = 'input:not([type]),input[type="text"],input[type="date"],input[type="number"]'
 
 
