@@ -423,18 +423,24 @@ def submit(context, fields, image, state):
     state["step"] = "공인계량시설 계량정보 선택"
     kind = page.locator("input#subSendTypeClsW[type=radio][value=weight]")
     change = page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까"))
-    if change.is_visible() or not kind.is_checked():
-        if not change.is_visible():
-            only(page.locator('label[for="subSendTypeClsW"]').filter(
-                has_text="공인계량시설 계량정보"), "공인계량시설 계량정보").click()
-            change.wait_for(state="visible", timeout=5000)
+    gross_row = page.locator("tr").filter(has=page.locator("th,td").filter(
+        has_text=re.compile(r"^[\s*＊]*총\s*중\s*량[\s*＊]*$")))
+
+    def form_ready():
+        return kind.count() == 1 and kind.is_checked() and any(
+            item.is_visible() for item in gross_row.locator(CONTROL).all())
+
+    if not change.is_visible() and not form_ready():
+        state["step"] = "공인계량시설 계량정보 선택"
+        only(page.locator('label[for="subSendTypeClsW"]'), "공인계량시설 계량정보").click()
+        wait_for_portal_items(lambda: [True] if change.is_visible() or form_ready() else [], timeout=6)
+    if change.is_visible():
+        state["step"] = "입력 구분 변경 안내 확인"
         panel = change.locator("xpath=ancestor::*[.//button[normalize-space(.)='확인']][1]")
         button(panel, "확인").click()
-        change.wait_for(state="hidden", timeout=5000)
-    page.get_by_role("rowheader", name=re.compile(r"^\s*총중량\s*[*＊]?\s*$")).wait_for(
-        state="visible", timeout=6000)
-    if not kind.is_checked():
-        raise ValueError("공인계량시설 계량정보 선택을 확인하지 못했습니다.")
+    state["step"] = "총중량 입력칸 열림 확인"
+    if not wait_for_portal_items(lambda: [True] if form_ready() else [], timeout=8):
+        raise ValueError("공인계량시설 계량정보 양식이 열리지 않았습니다. 총중량 입력칸을 확인하지 못했습니다.")
     state["step"] = "계량일시와 인수일자 입력"
     measured = row(page, "계량일시")
     measurement_date = only(measured.locator(CONTROL), "계량 날짜")
