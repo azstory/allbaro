@@ -7,20 +7,29 @@
 <meta name="description" content="계량증명서 사진에서 계량일시·차량번호·총중량을 읽어 대체전송 입력을 돕습니다.">
 <style>
   *{box-sizing:border-box}
-  body{font:16px/1.55 system-ui,sans-serif;margin:0;color:#172d40;background:#f4f7fa}
-  main{max-width:650px;margin:auto;padding:24px 16px 40px}
-  h1{font-size:26px;margin:0 0 14px}h2{font-size:19px;margin:0 0 10px}
-  section{margin:14px 0;background:#fff;border:1px solid #d8e1e8;border-radius:12px;padding:16px}
+  body{font:16px/1.55 system-ui,sans-serif;margin:0;color:#172d40;background:#eef3f8}
+  main{max-width:740px;margin:auto;padding:24px 16px 40px}
+  h1{font-size:clamp(20px,4vw,26px);margin:0;letter-spacing:-.035em}h2{font-size:19px;margin:0 0 10px}
+  section{margin:14px 0;background:#fff;border:1px solid #d8e1e8;border-radius:14px;padding:20px;box-shadow:0 2px 6px #172d4009}
   p{margin:8px 0}a{color:#005a9c}
   img{display:block;max-width:100%;max-height:230px;margin:12px auto;border-radius:6px}img[hidden]{display:none}
   .fields>label{min-width:0}input[type=date],input[type=time]{display:block;min-width:0;-webkit-appearance:none}
   .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}
   label{display:grid;gap:4px}
   input,button,textarea{font:inherit}
-  input:not([type=file]),textarea{width:100%;padding:8px;border:1px solid #aabac7;border-radius:6px}
+  input:not([type=file]):not([type=checkbox]),textarea{width:100%;padding:8px;border:1px solid #aabac7;border-radius:6px}
   button{border:0;background:#005a9c;color:#fff;padding:9px 13px;border-radius:6px;cursor:pointer}
   textarea{height:74px;margin-top:8px;resize:vertical;font:13px/1.4 monospace}
-  #save-draft{margin-top:12px}
+  .app-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:16px 20px;
+    border-radius:14px;background:#14314d;color:#fff}
+  .version{border:1px solid #7895af;padding:2px 7px;border-radius:6px;font-size:.75rem;font-weight:600}
+  .login-actions{display:flex;flex-wrap:wrap;gap:8px}
+  .remember-account{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:.9rem;color:#34495b}
+  .remember-account input{width:16px;height:16px;margin:0;accent-color:#005a9c}
+  .secondary{background:#e7eff7;color:#164568}
+  button:disabled{opacity:.58;cursor:wait}
+  #update-stamp{font-size:.8rem}
+  [role=status]:empty{display:none}
   summary{cursor:pointer;color:#005a9c}
   .transfer-form{padding:0;overflow:hidden}
   .transfer-header{padding:18px 20px;background:#eaf3fc;border-bottom:1px solid #d8e1e8}
@@ -38,9 +47,8 @@
   .attachment th,.attachment td{text-align:left;padding:8px;border-bottom:1px solid #d8e1e8;overflow-wrap:anywhere}
   .attachment th{background:#edf3f9}
   .transfer-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  #save-draft{margin:0;background:#e7edf3;color:#163346}
   [hidden]{display:none!important}
-  @media(max-width:480px){.transfer-header{padding:14px}.transfer-body{padding:0 14px 14px}
+  @media(max-width:480px){main{padding-top:14px}.fields{grid-template-columns:1fr}.transfer-header{padding:14px}.transfer-body{padding:0 14px 14px}
     .transfer-row{grid-template-columns:minmax(0,1fr);gap:4px}.measure-time{grid-template-columns:1fr 1fr}}
   .connection-status{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
   .connection-status span{padding:5px 9px;border-radius:6px;background:#edf2f7;color:#334a5d;font-size:.875rem;font-weight:600}
@@ -50,7 +58,7 @@
 </head>
 <body>
 <main>
-  <h1>올바로 계량증명서 입력</h1>
+  <header class="app-header"><h1>올바로 계량증명서 입력</h1><span class="version">v1.0</span></header>
   <section>
     <h2>올바로 로그인</h2>
     <div class="connection-status" aria-label="접속 상태">
@@ -63,8 +71,11 @@
         <label>올바로 아이디 <input id="allbaro-user" name="username" type="text" required maxlength="128" autocapitalize="none" autocomplete="username"></label>
         <label>올바로 비밀번호 <input id="allbaro-password" name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
       </div>
-      <button id="login-button" type="submit">로그인</button>
-      <label><input id="auto-login" type="checkbox"> 이 브라우저에서 PC에 저장한 정보로 자동 로그인</label>
+      <label class="remember-account"><input id="remember-account" type="checkbox"> 이 브라우저에서 쓸 계정 정보를 PC에 저장</label>
+      <div class="login-actions">
+        <button id="login-button" type="submit">로그인</button>
+        <button id="load-account" class="secondary" type="button">저장된 계정으로 로그인</button>
+      </div>
       <p id="login-status" role="status"></p>
     </form>
   </section>
@@ -111,8 +122,7 @@
       </div>
       <div class="transfer-actions">
         <button type="button" id="register">올바로 자동 등록</button>
-        <button id="retry" type="button" hidden>로컬 AI로 사진 읽기</button>
-        <button type="button" id="save-draft">등록 파일 받기</button>
+        <button id="retry" class="secondary" type="button" hidden>로컬 AI로 사진 읽기</button>
       </div>
       <p id="registration-status" role="status"></p>
     <details id="weight-details" hidden>
@@ -355,7 +365,6 @@ async function readSelectedPhoto() {
   }
 
   el("photo").disabled = true;
-  el("save-draft").disabled = true;
   retry.disabled = true;
   const evidence = el("evidence");
   evidence.hidden = true;
@@ -461,7 +470,6 @@ async function readSelectedPhoto() {
   } finally {
     clearTimeout(timeout);
     el("photo").disabled = false;
-    el("save-draft").disabled = false;
     retry.disabled = false;
     el("text-help").hidden = false;
   }
@@ -512,16 +520,6 @@ function showConnection(element, message, state) {
   element.className = state || "";
 }
 
-const autoLogin = el("auto-login");
-let autoLoginAttempted = false;
-try {
-  autoLogin.checked = localStorage.getItem("allbaro-server-login") === "on";
-} catch {}
-autoLogin.addEventListener("change", () => {
-  try { localStorage.setItem("allbaro-server-login", autoLogin.checked ? "on" : "off"); } catch {}
-  if (autoLogin.checked) refreshConnection();
-});
-
 async function refreshConnection() {
   if (checkingConnection || document.hidden) return;
   checkingConnection = true;
@@ -536,21 +534,12 @@ async function refreshConnection() {
     }
     const health = await response.json();
     const {login} = health;
-    if (login === "confirmed") autoLoginAttempted = false;
-    if (login === "required" && autoLogin.checked && !autoLoginAttempted &&
-        !el("login-button").disabled && window.isSecureContext) {
-      autoLoginAttempted = true;
-      submitLogin(true);
-    }
     const stamp = el("update-stamp");
     const applied = health.applied_at ? new Date(health.applied_at) : null;
     const formatted = applied && !Number.isNaN(applied.getTime()) ?
       new Intl.DateTimeFormat("ko-KR", {timeZone:"Asia/Seoul", dateStyle:"medium", timeStyle:"medium"}).format(applied) : "";
-    stamp.hidden = !health.commit && !formatted;
-    stamp.textContent = [
-      health.commit ? "실행 버전 " + health.commit : "",
-      formatted ? "PC 적용 " + formatted + " (한국 시간)" : ""
-    ].filter(Boolean).join(" · ");
+    stamp.hidden = !formatted;
+    stamp.textContent = formatted ? "PC 적용 " + formatted + " (한국 시간)" : "";
     showConnection(serverConnection, "도우미 서버 연결됨", "confirmed");
     const labels = {disabled:"자동 등록 서버 꺼짐", required:"올바로 로그인 필요",
       pending:"올바로 로그인 진행 중", confirmed:"올바로 로그인 확인됨", unconfirmed:"올바로 로그인 확인 실패"};
@@ -574,6 +563,8 @@ el("allbaro-login").addEventListener("submit", async event => {
   submitLogin(false);
 });
 
+el("load-account").addEventListener("click", () => submitLogin(true));
+
 async function submitLogin(resume) {
   const button = el("login-button");
   const display = el("login-status");
@@ -581,18 +572,19 @@ async function submitLogin(resume) {
     display.textContent = "로그인은 HTTPS 주소에서 사용하세요.";
     return;
   }
-  autoLoginAttempted = true;
-  button.disabled = true;
+  const savedButton = el("load-account");
+  if (button.disabled || savedButton.disabled) return;
+  button.disabled = savedButton.disabled = true;
   display.textContent = "PC 전용 Chrome으로 로그인 요청을 보내는 중입니다.";
   try {
     const headers = {"Content-Type":"application/json"};
     const body = JSON.stringify(resume ? {resume:true} : {
-      username:el("allbaro-user").value.trim(), password:el("allbaro-password").value, remember:autoLogin.checked
+      username:el("allbaro-user").value.trim(), password:el("allbaro-password").value, remember:el("remember-account").checked
     });
     let response = await fetch("./api/login",{method:"POST",headers,body,redirect:"error"});
     let result = await response.json();
     if (!response.ok) {
-      display.textContent = resume && response.status === 404 ? "PC에 저장하려면 아이디와 비밀번호로 한 번 로그인하세요." :
+      display.textContent = resume && response.status === 404 ? "저장된 계정이 없습니다. 계정 정보 저장을 체크하고 로그인하세요." :
         result.error || "로그인 요청을 받지 못했습니다.";
       return;
     }
@@ -609,8 +601,8 @@ async function submitLogin(resume) {
   } catch {
     display.textContent = "로그인 상태를 받지 못했습니다. PC 전용 Chrome에서 확인하세요.";
   } finally {
-    el("allbaro-password").value = "";
-    button.disabled = false;
+    if (!resume) el("allbaro-password").value = "";
+    button.disabled = savedButton.disabled = false;
     refreshConnection();
   }
 }
@@ -666,37 +658,6 @@ el("register").addEventListener("click", async () => {
   }
 });
 
-el("save-draft").addEventListener("click", async () => {
-  const file = el("photo").files[0];
-  const fields = Object.fromEntries([...keys, "received"].map(key => [key, el(key).value.trim()]));
-  fields.gross = fields.gross.replaceAll(",", "");
-  if (!file || !/\.(jpe?g|png|gif)$/i.test(file.name) || !file.size || file.size > 12 * 1024 * 1024 ||
-      !fields.date || !fields.received || !fields.time || !/\d{4}$/.test(fields.vehicle) || !/^[1-9]\d*$/.test(fields.gross)) {
-    status("12MB 이하 사진과 계량일시, 차량번호, 총중량, 처리자 인계서 인수일자를 확인하세요.");
-    return;
-  }
-  el("save-draft").disabled = true;
-  try {
-    const photo = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result.split(",")[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-    const draft = new Blob([JSON.stringify({format:"allbaro-weighing-v1", name:file.name, fields, photo})],
-      {type:"application/json"});
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(draft);
-    link.download = "allbaro-registration.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-    status("등록 파일을 만들었습니다. 올바로 화면의 북마크 도우미에서 이 파일을 선택하세요.");
-  } catch {
-    status("등록 파일을 만들지 못했습니다. 사진을 다시 선택하세요.");
-  } finally {
-    el("save-draft").disabled = false;
-  }
-});
 </script>
 </body>
 </html>
