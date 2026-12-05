@@ -707,13 +707,6 @@ def lookup_registered_records(context, fields, state):
     end = only(page.get_by_role("textbox", name="조회 종료일자", exact=True), "조회 종료일자")
     set_value(start, fields["date"])
     set_value(end, fields["date"])
-    with page.expect_response(lambda response: SITE.match(response.url) and
-                              response.request.resource_type in ("xhr", "fetch"), timeout=12000) as search:
-        button(page, "조회").click()
-    if not search.value.ok:
-        raise ValueError("올바로에서 등록 내역 조회에 실패했습니다.")
-
-    state["step"] = "등록 내역 읽기"
     pattern = re.compile(re.escape(fields["date"]) + r"\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
@@ -776,7 +769,37 @@ def lookup_registered_records(context, fields, state):
             result.append(entry)
         return result
 
-    state["records"] = wait_for_portal_items(records, timeout=8)
+    previous = records()
+    responses = []
+
+    def on_response(response):
+        parsed = urlsplit(response.url)
+        if (parsed.scheme == "https" and parsed.hostname in ("allbaro.or.kr", "www.allbaro.or.kr")
+                and response.request.resource_type in ("xhr", "fetch", "document") and response.ok):
+            responses.append(response)
+
+    page.on("response", on_response)
+    try:
+        button(page, "조회").click(no_wait_after=True)
+        state["step"] = "선택한 날짜의 조회 결과 확인"
+        deadline = time.monotonic() + 18
+        empty = page.get_by_text(re.compile(
+            r"^\s*(조회된 (데이터|자료|내역)가 없습니다|조회 결과가 없습니다|총\s*0\s*건)\.?\s*$"))
+        while time.monotonic() < deadline:
+            if LOGIN_PATH.search(page.url):
+                raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
+            if start.input_value() == end.input_value() == fields["date"]:
+                current = records()
+                if current and (current != previous or responses):
+                    state["records"] = current
+                    return
+                if not current and any(item.is_visible() for item in empty.all()) and (responses or previous):
+                    state["records"] = []
+                    return
+            page.wait_for_timeout(250)
+        raise ValueError("올바로에서 선택한 날짜의 결과를 확인하지 못했습니다. 계근현황상세 화면의 조회 결과를 확인해주세요.")
+    finally:
+        page.remove_listener("response", on_response)
 
 
 class Registration:
