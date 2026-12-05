@@ -1,3 +1,4 @@
+import base64
 import datetime
 import hashlib
 import queue
@@ -689,6 +690,55 @@ def login(context, credentials):
 DETAIL_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusMsrstndList.do"
 
 
+def read_registered_photo(context, page, cell):
+    def images(tab):
+        locator = tab.locator("img")
+        visible = locator.evaluate_all(r"""items => items.flatMap((img, index) => {
+            const src = img.currentSrc || img.src;
+            const box = img.getBoundingClientRect();
+            if (!src || !img.complete || img.naturalWidth < 80 || img.naturalHeight < 60 ||
+                box.width < 70 || box.height < 50 || getComputedStyle(img).visibility !== 'visible') return [];
+            const url = new URL(src, document.baseURI);
+            if (url.protocol !== 'data:' && url.protocol !== 'blob:' &&
+                (url.protocol !== 'https:' || !['allbaro.or.kr', 'www.allbaro.or.kr'].includes(url.hostname))) return [];
+            return [{index, src}];
+        })""")
+        return [(locator.nth(item["index"]), item["src"]) for item in visible]
+
+    previous = {src for _, src in images(page)}
+    tabs = list(context.pages)
+    targets = [target for target in cell.locator("button, a, img, svg, [onclick]").all() if target.is_visible()]
+    (targets[0] if len(targets) == 1 else cell).click(no_wait_after=True)
+
+    def find_image():
+        context.cookies()
+        new_tabs = [tab for tab in portal_pages(context) if tab not in tabs]
+        found = [(tab, image) for tab in new_tabs for image, src in images(tab) if src not in previous]
+        if not new_tabs and SITE.match(page.url):
+            found = [(page, image) for image, src in images(page) if src not in previous]
+        return found
+
+    photos = wait_for_portal_items(find_image, timeout=12)
+    if len(photos) != 1:
+        raise ValueError("올바로 사진정보에서 해당 건의 첨부사진을 하나로 확인하지 못했습니다.")
+    photo_tab, photo = photos[0]
+    data = photo.screenshot(type="jpeg", quality=75, timeout=5000, scale="css")
+    try:
+        if photo_tab is not page:
+            photo_tab.close()
+        else:
+            panel = photo.locator("xpath=ancestor::*[.//button[normalize-space(.)='닫기']][1]")
+            controls = [item for item in panel.get_by_role("button", name="닫기", exact=True).all()
+                        if item.is_visible()]
+            if len(controls) == 1:
+                controls[0].click(timeout=2000, no_wait_after=True)
+    except Exception:
+        pass
+    if len(data) > 1_500_000:
+        raise ValueError("올바로 첨부사진 미리보기가 너무 큽니다.")
+    return base64.b64encode(data).decode("ascii")
+
+
 def lookup_registered_records(context, fields, state):
     state["step"] = "등록 내역 조회 화면 열기"
     page = next((tab for tab in portal_pages(context)
@@ -710,13 +760,15 @@ def lookup_registered_records(context, fields, state):
     pattern = re.compile(re.escape(fields["date"]) + r"\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
+    grid_rows = page.locator("tr:visible")
+
     def records():
-        rows = page.locator("tr:visible").evaluate_all(r"""rows => {
+        rows = grid_rows.evaluate_all(r"""rows => {
             const cellText = cell => (cell.innerText || cell.textContent || '').trim();
             const cells = row => Array.from(row.cells || []).filter(cell => cell.tagName === 'TD' || cell.tagName === 'TH');
             const normalize = text => text.replace(/\s/g, '');
             const midpoint = cell => { const r = cell.getBoundingClientRect(); return (r.left + r.right) / 2; };
-            const columns = ['계근중량', '공차중량', '전송구분', '인계서번호'];
+            const columns = ['계근중량', '공차중량', '전송구분', '인계서번호', '사진정보'];
             const grids = new Map();
             const gridFor = row => row.closest('.GridMain') || row.closest('table');
             for (const row of rows) {
@@ -739,6 +791,7 @@ def lookup_registered_records(context, fields, state):
                 const values = fields.map(cellText);
                 const positions = grids.get(gridFor(row));
                 const details = {};
+                let photoColumn = -1;
                 if (positions) for (const [label, xs] of positions) {
                     if (xs.size !== 1) continue;
                     const [x] = xs;
@@ -746,28 +799,43 @@ def lookup_registered_records(context, fields, state):
                         const r = cell.getBoundingClientRect();
                         return r.left <= x && x < r.right;
                     });
-                    if (field) details[label] = cellText(field);
+                    if (field && label === '사진정보' && (field.matches('[onclick]') || field.querySelector('img, button, a, svg, [onclick], [title]'))) {
+                        photoColumn = Array.from(row.cells).indexOf(field);
+                    } else if (field) details[label] = cellText(field);
                 }
-                return {values, details};
+                return {values, details, photoColumn};
             });
         }""")
         result = []
-        for row_data in rows:
+        for index, row_data in enumerate(rows):
             cells = row_data["values"]
             timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell))), "")
             vehicle = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
             if not timestamp or not vehicle:
                 continue
             details = row_data["details"]
-            entry = {"vehicle": vehicle, "time": timestamp}
+            entry = {"vehicle": vehicle, "time": timestamp, "has_photo": row_data["photoColumn"] >= 0}
             for label in ("계근중량", "공차중량", "인계서번호"):
                 value = details.get(label, "")
                 if re.fullmatch(r"\d+(?:[,.]\d+)*", value):
                     entry[label] = value
             if details.get("전송구분") in ("자동", "대체", "예외"):
                 entry["전송구분"] = details["전송구분"]
-            result.append(entry)
+            result.append((entry, index, row_data["photoColumn"]))
         return result
+
+    def read_result(rows):
+        if not fields.get("vehicle"):
+            state["records"] = [entry for entry, _, _ in rows]
+            return
+        matches = [(row, column) for entry, row, column in rows
+                   if entry["vehicle"] == fields["vehicle"] and entry["time"] == fields["time"]]
+        if len(matches) != 1 or matches[0][1] < 0:
+            raise ValueError("선택한 등록건의 사진정보 버튼을 하나로 확인하지 못했습니다.")
+        row_index, column = matches[0]
+        cell = grid_rows.nth(row_index).locator(":scope > :is(td, th)").nth(column)
+        state["step"] = "올바로 첨부사진 열기"
+        state["photo"] = read_registered_photo(context, page, cell)
 
     previous = records()
     responses = []
@@ -791,10 +859,10 @@ def lookup_registered_records(context, fields, state):
             if start.input_value() == end.input_value() == fields["date"]:
                 current = records()
                 if current and (current != previous or responses):
-                    state["records"] = current
+                    read_result(current)
                     return
                 if not current and any(item.is_visible() for item in empty.all()) and (responses or previous):
-                    state["records"] = []
+                    read_result([])
                     return
             page.wait_for_timeout(250)
         raise ValueError("올바로에서 선택한 날짜의 결과를 확인하지 못했습니다. 계근현황상세 화면의 조회 결과를 확인해주세요.")
@@ -891,7 +959,8 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 elif kind == "lookup":
                     lookup_registered_records(context, fields, state)
-                    outcome = ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다.")
+                    outcome = (("photo", "올바로 첨부사진을 확인했습니다.") if fields.get("vehicle") else
+                               ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다."))
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
