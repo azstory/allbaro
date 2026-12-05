@@ -124,7 +124,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.3</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.4</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -226,6 +226,18 @@
         <thead><tr><th scope="col">차량번호</th><th scope="col">계량 시각</th><th scope="col">상세 조회</th></tr></thead>
         <tbody id="lookup-rows"></tbody>
       </table>
+    </form>
+  </details>
+  <details class="lookup-panel">
+    <summary>날짜별 미등록 확인</summary>
+    <form id="pending-form">
+      <div class="fields lookup-fields">
+        <label>마지막 등록 완료일 <input id="pending-date" type="date" required></label>
+      </div>
+      <p class="hint">다음 날부터 오늘까지 처리자 인계서와 올바로 계량 등록 내역을 대조합니다.</p>
+      <button id="pending-button" type="submit">미등록 조회</button>
+      <p id="pending-status" role="status"></p>
+      <div id="pending-results"></div>
     </form>
   </details>
 </main>
@@ -750,13 +762,21 @@ el("lookup-form").addEventListener("submit", event => {
 });
 el("lookup-date").addEventListener("change", () => { el("lookup-results").hidden = true; });
 
+el("pending-form").addEventListener("submit", event => {
+  event.preventDefault();
+  lookupRegistration({date:el("pending-date").value, pending:true});
+});
+
 async function lookupRegistration(inputs) {
-  const button = el("lookup-button");
-  const status = el("lookup-status");
+  const button = el(inputs.pending ? "pending-button" : "lookup-button");
+  const other = el(inputs.pending ? "lookup-button" : "pending-button");
+  const status = el(inputs.pending ? "pending-status" : "lookup-status");
   if (button.disabled) return;
-  button.disabled = true;
+  button.disabled = other.disabled = true;
   const table = el("lookup-results");
-  table.hidden = true;
+  const pendingResults = el("pending-results");
+  if (inputs.pending) pendingResults.replaceChildren();
+  else table.hidden = true;
   status.textContent = "올바로 등록 내역을 조회하고 있습니다.";
   try {
     let response = await fetch("./api/registration-lookup", {
@@ -768,8 +788,30 @@ async function lookupRegistration(inputs) {
       return;
     }
     const id = result.id;
-    for (let attempt = 0; attempt < 40; attempt++) {
+    for (let attempt = 0; attempt < (inputs.pending ? 400 : 40); attempt++) {
       status.textContent = result.message;
+      if (result.status === "pending_listed") {
+        for (const day of result.days) {
+          const heading = document.createElement("h3");
+          heading.textContent = day.date;
+          pendingResults.append(heading);
+          if (day.error || !day.vehicles.length) {
+            const message = document.createElement("p");
+            message.textContent = day.error || "조회한 인계서 중 등록 확인이 필요한 건이 없습니다.";
+            pendingResults.append(message);
+          } else {
+            const list = document.createElement("ul");
+            for (const record of day.vehicles) {
+              const item = document.createElement("li");
+              item.textContent = record.vehicle + " · 인계서 " + record.manifest +
+                (record.uncertain ? " · 같은 차량의 등록건이 있어 확인 필요" : " · 등록 내역 미확인");
+              list.append(item);
+            }
+            pendingResults.append(list);
+          }
+        }
+        return;
+      }
       if (result.status === "listed") {
         const rows = el("lookup-rows");
         rows.replaceChildren();
@@ -807,7 +849,7 @@ async function lookupRegistration(inputs) {
   } catch {
     status.textContent = "조회 상태를 확인하지 못했습니다.";
   } finally {
-    button.disabled = false;
+    button.disabled = other.disabled = false;
   }
 }
 </script>
