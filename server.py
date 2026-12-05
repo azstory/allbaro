@@ -463,13 +463,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
                 raise ValueError("계량 날짜를 입력하세요.")
             datetime.date.fromisoformat(date)
-            vehicle = inputs.get("vehicle", "")
-            measured = inputs.get("time", "")
-            if vehicle or measured:
-                if (not re.fullmatch(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", vehicle) or
-                        not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", measured)):
-                    raise ValueError("첨부사진을 조회할 차량과 시각을 확인하세요.")
-            state = registry.enqueue_lookup({"date": date, "vehicle": vehicle, "time": measured})
+            state = registry.enqueue_lookup({"date": date})
         except (ValueError, TypeError, KeyError, AttributeError):
             self.respond(400, {"error": "조회 조건과 올바로 로그인 상태를 확인하세요."})
             return
