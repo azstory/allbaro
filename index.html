@@ -124,7 +124,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.5</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.6</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -488,6 +488,31 @@ async function readSelectedPhoto() {
     const previousDate = el("date").value;
     for (const key of keys) if (result.fields[key]) el(key).value = result.fields[key];
     if (result.fields.date && (el("date").value !== previousDate || !el("received").value)) syncReceivedDate();
+    if (!el("date").value || !el("vehicle").value) {
+      status("전표 윗부분을 확대해 계량 날짜와 차량번호를 다시 읽고 있습니다.");
+      try {
+        const header = await cropWeights(file, [0, 0, 1, 0.47]);
+        if (header) {
+          const response = await fetch("./api/read", {
+            method:"POST",
+            headers:{"Content-Type":"application/octet-stream", "X-Allbaro-Scan-Mode":"header"},
+            body:header, signal:controller.signal
+          });
+          if (response.ok) {
+            const {fields} = await response.json();
+            for (const key of ["date", "vehicle"]) {
+              if (!el(key).value && fields?.[key]) {
+                el(key).value = fields[key];
+                if (el(key).value) result.fields[key] = el(key).value;
+                if (key === "date" && el(key).value && !el("received").value) syncReceivedDate();
+              }
+            }
+          }
+        }
+      } catch {
+        // Keep the values read from the full image.
+      }
+    }
     if (!result.fields.gross || !result.fields.time) {
       showWeightStatus("숫자 OCR로 총중량과 시각을 검산하는 중입니다.");
       status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
