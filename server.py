@@ -97,13 +97,13 @@ def extract(raw):
 JSON_EXAMPLE = '{"date":null,"vehicle":null,"gross":null,"tare":null,"first":{"kg":null,"time":null},"second":null,"netKg":null,"deductionKg":null}'
 
 
-def read_model(image, endpoint, prompt, timeout):
+def read_model(image, endpoint, prompt, timeout, *, schema=JSON_EXAMPLE, max_tokens=768):
     mime = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
     encoded = base64.b64encode(image).decode("ascii")
     payload = {
-        "model": "koboldcpp", "stream": False, "temperature": 0, "max_tokens": 768,
+        "model": "koboldcpp", "stream": False, "temperature": 0, "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": prompt + "\nJSON 객체 하나만 반환한다. 형식: " + JSON_EXAMPLE},
+            {"type": "text", "text": prompt + "\nJSON 객체 하나만 반환한다. 형식: " + schema},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
         ]}],
     }
@@ -129,6 +129,13 @@ def read_model(image, endpoint, prompt, timeout):
         raise ValueError("KoboldCpp가 계량정보를 JSON으로 반환하지 못했습니다. 사진을 다시 읽거나 값을 직접 입력하세요.") from error
     return extract(raw)
 
+
+
+HEADER_PROMPT = """계량증명서 윗부분의 표에서 날짜와 차량번호 두 항목만 읽는다.
+'일자' 또는 '계량일자' 오른쪽의 연, 월, 일을 YYYY-MM-DD로 쓴다.
+'차량번호' 오른쪽의 차량번호는 문자열로 옮긴다. 숫자 네 자리만 적혀 있으면 네 자리 그대로 쓴다.
+전표 번호, 운전자, 거래처, 계량소 전화번호는 무시한다. 읽기 어려운 항목은 null로 둔다."""
+HEADER_SCHEMA = '{"date":"YYYY-MM-DD","vehicle":"차량번호"}'
 
 
 WEIGHTS_PROMPT = """계량증명서 표의 중량 부분만 자세히 읽는다. 제목이나 아래 주소는 무시한다.
@@ -550,6 +557,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/read-weights":
                 result = read_model(image, endpoint, WEIGHTS_PROMPT, 100)
                 result["fields"] = {key: value for key, value in result["fields"].items() if key in ("gross", "time")}
+            elif self.headers.get("X-Allbaro-Scan-Mode") == "header":
+                result = read_model(image, endpoint, HEADER_PROMPT, 45, schema=HEADER_SCHEMA, max_tokens=256)
+                result["fields"] = {key: value for key, value in result["fields"].items() if key in ("date", "vehicle")}
             elif self.headers.get("X-Allbaro-Scan-Mode") == "full":
                 result = read_model(image, endpoint, PROMPT, 115)
             else:
