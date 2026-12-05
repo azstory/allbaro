@@ -94,7 +94,7 @@ def select_option(select, matches, label):
     return text
 
 
-def choose_manifest(page, fields, vehicle, state):
+def read_manifest_records(page, state, allow_empty=False):
     state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
@@ -204,6 +204,9 @@ def choose_manifest(page, fields, vehicle, state):
     while not records and time.monotonic() < deadline:
         time.sleep(0.2)
         records = rows.evaluate_all(read_grid)
+    if not records and allow_empty:
+        if any(item.is_visible() for item in page.get_by_text(re.compile(r"총\s*0\s*건")).all()):
+            return rows, title, []
     if not records:
         grid_info = title.evaluate(r"""element => {
             const normalize = text => (text || '').replace(/\s/g, '');
@@ -229,6 +232,11 @@ def choose_manifest(page, fields, vehicle, state):
             f"프레임 {grid_info['frames']}개 · 캔버스 {grid_info['canvases']}개 · "
             f"확인된 열 {grid_info['headings']} · 그리드 구조 {grid_info['classes']}."
         )
+    return rows, title, records
+
+
+def choose_manifest(page, fields, vehicle, state):
+    rows, title, records = read_manifest_records(page, state)
     matches = matching_rows(records, fields["received"], vehicle)
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
@@ -519,8 +527,7 @@ def stopped_message(error, step):
     return f"‘{step}’ 단계에서 브라우저 동작을 완료하지 못했습니다."
 
 
-def submit(context, fields, image, state):
-    page = find_form(context, state)
+def select_weighing_kind(page, state):
     state["step"] = "공인계량시설 계량정보 선택"
     change = page.get_by_text(re.compile(r"입력\s*구분을\s*변경\s*하시겠습니까"))
     gross_header = page.locator("th,td").filter(has_text=re.compile(r"^[\s*＊]*총\s*중\s*량[\s*＊]*$"))
@@ -550,6 +557,11 @@ def submit(context, fields, image, state):
     state["step"] = "총중량 입력칸 열림 확인"
     if not wait_for_portal_items(lambda: [True] if form_ready() else [], timeout=8):
         raise ValueError("공인계량시설 계량정보 양식이 열리지 않았습니다. 총중량 입력칸을 확인하지 못했습니다.")
+
+
+def submit(context, fields, image, state):
+    page = find_form(context, state)
+    select_weighing_kind(page, state)
     state["step"] = "계량일시와 인수일자 입력"
     measured = row(page, "계량일시")
     measurement_date = only(measured.locator(CONTROL), "계량 날짜")
@@ -720,8 +732,9 @@ def lookup_registered_records(context, fields, state):
     start = only(page.get_by_role("textbox", name="측정날짜", exact=True), "측정날짜")
     end = only(page.get_by_role("textbox", name="조회 종료일자", exact=True), "조회 종료일자")
     set_value(start, fields["date"])
-    set_value(end, fields["date"])
-    pattern = re.compile(re.escape(fields["date"]) + r"\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
+    end_date = fields.get("end", fields["date"])
+    set_value(end, end_date)
+    pattern = re.compile(r"(\d{4}-\d{2}-\d{2})\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
     grid_rows = page.locator("tr:visible")
@@ -755,34 +768,37 @@ def lookup_registered_records(context, fields, state):
                 const values = fields.map(cellText);
                 const positions = grids.get(gridFor(row));
                 const details = {};
+                const manifests = [];
                 if (positions) for (const [label, xs] of positions) {
-                    if (xs.size !== 1) continue;
-                    const [x] = xs;
+                    if (label !== "인계서번호" && xs.size !== 1) continue;
+                    for (const x of xs) {
                     const field = fields.find(cell => {
                         const r = cell.getBoundingClientRect();
                         return r.left <= x && x < r.right;
                     });
-                    if (field) details[label] = cellText(field);
+                    if (field && label === "인계서번호") manifests.push(cellText(field));
+                    else if (field) details[label] = cellText(field);
+                    }
                 }
-                return {values, details};
+                return {values, details, manifests};
             });
         }""")
         result = []
         for row_data in rows:
             cells = row_data["values"]
-            timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell))), "")
+            measured = next((match.groups() for cell in cells if (match := pattern.fullmatch(cell))), None)
             vehicle = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
-            if not timestamp or not vehicle:
+            if not measured or not fields["date"] <= measured[0] <= end_date or not vehicle:
                 continue
             details = row_data["details"]
-            entry = {"vehicle": vehicle, "time": timestamp}
+            entry = {"vehicle": vehicle, "time": measured[1], "date": measured[0]}
             for label in ("계근중량", "공차중량"):
                 value = format_lookup_weight(details.get(label, ""))
                 if value:
                     entry[label] = value
-            number = details.get("인계서번호", "")
-            if re.fullmatch(r"\d+", number):
-                entry["인계서번호"] = number
+            ids = list(dict.fromkeys(value for value in row_data["manifests"] if re.fullmatch(r"\d{8,15}", value)))
+            if len(ids) == 1:
+                entry["인계서번호"] = ids[0]
             if details.get("전송구분") in ("자동", "대체", "예외"):
                 entry["전송구분"] = details["전송구분"]
             result.append(entry)
@@ -810,7 +826,7 @@ def lookup_registered_records(context, fields, state):
             while time.monotonic() < deadline:
                 if LOGIN_PATH.search(page.url):
                     raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
-                if start.input_value() == end.input_value() == fields["date"]:
+                if (start.input_value(), end.input_value()) == (fields["date"], end_date):
                     current = records()
                     if current and (current != previous or responses):
                         state["records"] = current
@@ -835,6 +851,45 @@ def lookup_registered_records(context, fields, state):
         raise ValueError("올바로에서 선택한 날짜의 결과를 확인하지 못했습니다. 계근현황상세 화면의 조회 결과를 확인해주세요.")
     finally:
         page.remove_listener("response", on_response)
+
+
+def lookup_pending_records(context, fields, state):
+    if any(POPUP.search(tab.url) for tab in portal_pages(context)):
+        raise ValueError("미등록 조회를 시작하려면 PC에 열려 있는 대체전송 입력창을 닫아주세요.")
+    lookup_registered_records(context, fields, state)
+    registered = state.pop("records")
+    registered_ids = {entry["인계서번호"] for entry in registered if entry.get("인계서번호")}
+    first = datetime.date.fromisoformat(fields["date"])
+    last = datetime.date.fromisoformat(fields["end"])
+    days = []
+    for offset in range((last - first).days + 1):
+        date = (first + datetime.timedelta(days=offset)).isoformat()
+        state["message"] = f"{date} 인계서를 확인하고 있습니다."
+        day = {"date": date, "vehicles": []}
+        page = None
+        try:
+            page = find_form(context, state)
+            select_weighing_kind(page, state)
+            set_value(only(row(page, "계량일시").locator(CONTROL), "계량 날짜"), date)
+            set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), date)
+            _, _, manifests = read_manifest_records(page, state, allow_empty=True)
+            seen = set()
+            for item in manifests:
+                number = item["number"]
+                if item["received"] != date or number in seen or number in registered_ids:
+                    continue
+                seen.add(number)
+                uncertain = any(entry["date"] == date and not entry.get("인계서번호") and
+                                same_manifest_vehicle(item["vehicle"], entry["vehicle"]) for entry in registered)
+                day["vehicles"].append({"vehicle": item["vehicle"], "manifest": number,
+                                        "uncertain": uncertain})
+        except Exception:
+            day["error"] = f"{date} 인계서 목록을 확인하지 못했습니다."
+        finally:
+            if page is not None and not page.is_closed():
+                page.close()
+        days.append(day)
+    state["days"] = days
 
 
 class Registration:
@@ -925,8 +980,12 @@ class Registration:
                         except Exception:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 elif kind == "lookup":
-                    lookup_registered_records(context, fields, state)
-                    outcome = ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다.")
+                    if fields.get("pending"):
+                        lookup_pending_records(context, fields, state)
+                        outcome = ("pending_listed", "날짜별 미등록 조회를 마쳤습니다.")
+                    else:
+                        lookup_registered_records(context, fields, state)
+                        outcome = ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
