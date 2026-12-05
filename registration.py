@@ -799,23 +799,39 @@ def lookup_registered_records(context, fields, state):
 
     page.on("response", on_response)
     try:
-        button(page, "조회").click(no_wait_after=True)
-        state["step"] = "선택한 날짜의 조회 결과 확인"
-        deadline = time.monotonic() + 18
         empty = page.get_by_text(re.compile(
             r"^\s*(조회된 (데이터|자료|내역)가 없습니다|조회 결과가 없습니다|총\s*0\s*건)\.?\s*$"))
-        while time.monotonic() < deadline:
-            if LOGIN_PATH.search(page.url):
-                raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
-            if start.input_value() == end.input_value() == fields["date"]:
-                current = records()
-                if current and (current != previous or responses):
-                    state["records"] = current
-                    return
-                if not current and any(item.is_visible() for item in empty.all()) and (responses or previous):
-                    state["records"] = []
-                    return
-            page.wait_for_timeout(250)
+        for attempt in range(2):
+            responses.clear()
+            button(page, "조회").click(no_wait_after=True)
+            state["step"] = "선택한 날짜의 조회 결과 확인"
+            deadline = time.monotonic() + 18
+            empty_since = None
+            while time.monotonic() < deadline:
+                if LOGIN_PATH.search(page.url):
+                    raise ValueError("올바로 로그인 세션이 만료됐습니다. 도우미에서 다시 로그인해주세요.")
+                if start.input_value() == end.input_value() == fields["date"]:
+                    current = records()
+                    if current and (current != previous or responses):
+                        state["records"] = current
+                        return
+                    if not current and any(item.is_visible() for item in empty.all()):
+                        now = time.monotonic()
+                        if empty_since is None:
+                            empty_since = now
+                        if now - empty_since >= 3:
+                            if attempt == 0:
+                                break
+                            if responses or previous:
+                                state["records"] = []
+                                return
+                    else:
+                        empty_since = None
+                else:
+                    empty_since = None
+                page.wait_for_timeout(250)
+            else:
+                break
         raise ValueError("올바로에서 선택한 날짜의 결과를 확인하지 못했습니다. 계근현황상세 화면의 조회 결과를 확인해주세요.")
     finally:
         page.remove_listener("response", on_response)
