@@ -759,19 +759,46 @@ def open_registered_record(context, fields, state):
         context.cookies()
         forms = []
         for tab in portal_pages(context):
-            if not POPUP.search(tab.url) or not weighing_form_ready(tab):
+            path = urlsplit(tab.url).path
+            if not path.startswith("/siren/cc/ee/") or path in (DETAIL_PATH, WEIGHING_PATH):
                 continue
-            date = only(row(tab, "계량일시").locator(CONTROL), "계량 날짜").input_value()
-            selected = only(row(tab, "차량번호").locator("select"), "차량번호").locator(
-                "option:checked").text_content()
-            number = only(row(tab, "인계서번호").locator(CONTROL), "인계서번호").input_value()
-            if date == fields["date"] and same_manifest_vehicle(selected or "", registered_plate) and number.strip():
+            values = tab.evaluate(r"""() => {
+                const visible = element => element.getClientRects().length &&
+                    getComputedStyle(element).visibility === 'visible';
+                const cells = label => {
+                    const headers = [...document.querySelectorAll('th, td')].filter(cell =>
+                        visible(cell) && cell.textContent.replace(/[\s*＊]/g, '') === label);
+                    if (headers.length !== 1) return [];
+                    return [...headers[0].parentElement.cells].filter(cell => cell !== headers[0] && visible(cell));
+                };
+                const inputs = (label, selector) => cells(label).flatMap(cell => [...cell.querySelectorAll(selector)])
+                    .filter(visible);
+                const date = inputs('계량일시', 'input:not([type=hidden])')[0]?.value;
+                const selects = inputs('계량일시', 'select');
+                const time = selects.length === 2 ? selects.map(control =>
+                    (control.selectedOptions[0]?.textContent.trim().match(/^\d{1,2}/)?.[0] || '')
+                        .padStart(2, '0')).join(':') : (
+                    inputs('계량일시', 'input[type=time]')[0]?.value ||
+                    cells('계량일시').map(cell => cell.innerText.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/)?.[0]).find(Boolean) || '');
+                const vehicle = cells('차량번호').flatMap(cell => [
+                    ...[...cell.querySelectorAll('select')].map(control => control.selectedOptions[0]?.textContent.trim()),
+                    ...[...cell.querySelectorAll('input:not([type=hidden])')].filter(visible).map(control => control.value),
+                    cell.innerText.trim()
+                ]).filter(Boolean);
+                const number = inputs('인계서번호', 'input:not([type=hidden])')[0]?.value ||
+                    cells('인계서번호').map(cell => cell.innerText.trim()).find(value => /^\d+$/.test(value));
+                return {date, time, vehicle, number};
+            }""")
+            if (values.get("date") == fields["date"] and
+                    (not requested_time or values.get("time") == requested_time[:5]) and
+                    any(same_manifest_vehicle(value, registered_plate) for value in values["vehicle"]) and
+                    re.fullmatch(r"\d+", (values.get("number") or "").strip())):
                 forms.append(tab)
         return forms
 
-    forms = wait_for_portal_items(edit_forms, timeout=12)
+    forms = wait_for_portal_items(edit_forms, timeout=15)
     if len(forms) != 1:
-        raise ValueError("올바로에서 일치하는 수정창이 열린 것을 확인하지 못했습니다.")
+        raise ValueError("올바로 수정창에서 선택한 건의 날짜·차량번호·인계서번호를 확인하지 못했습니다. PC에 열린 올바로 창을 확인하세요.")
     forms[0].bring_to_front()
 
 
