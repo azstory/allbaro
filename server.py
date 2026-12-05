@@ -459,14 +459,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             inputs = json.loads(self.rfile.read(int(size)))
-            date, vehicle, measured = (inputs[key].strip() for key in ("date", "vehicle", "time"))
+            date, vehicle, measured = (inputs.get(key, "").strip() for key in ("date", "vehicle", "time"))
             if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
                 raise ValueError("계량 날짜를 입력하세요.")
             datetime.date.fromisoformat(date)
             vehicle = re.sub(r"[\s-]", "", vehicle)
-            if not re.fullmatch(r"\d{4}|(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", vehicle):
+            if vehicle and not re.fullmatch(r"\d{4}|(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", vehicle):
                 raise ValueError("차량번호 전체 또는 끝 네 자리를 입력하세요.")
-            if measured and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", measured):
+            if measured and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", measured):
                 raise ValueError("계량 시각을 확인하세요.")
             state = registry.enqueue_edit({"date": date, "vehicle": vehicle, "time": measured})
         except (ValueError, TypeError, KeyError, AttributeError):
