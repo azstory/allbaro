@@ -690,53 +690,75 @@ def login(context, credentials):
 DETAIL_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusMsrstndList.do"
 
 
-def read_registered_photo(context, page, cell):
+def read_registered_photos(context, page, cell):
     def images(tab):
-        locator = tab.locator("img")
-        visible = locator.evaluate_all(r"""items => items.flatMap((img, index) => {
-            const src = img.currentSrc || img.src;
-            const box = img.getBoundingClientRect();
-            if (!src || !img.complete || img.naturalWidth < 80 || img.naturalHeight < 60 ||
-                box.width < 70 || box.height < 50 || getComputedStyle(img).visibility !== 'visible') return [];
-            const url = new URL(src, document.baseURI);
-            if (url.protocol !== 'data:' && url.protocol !== 'blob:' &&
-                (url.protocol !== 'https:' || !['allbaro.or.kr', 'www.allbaro.or.kr'].includes(url.hostname))) return [];
-            return [{index, src}];
-        })""")
-        return [(locator.nth(item["index"]), item["src"]) for item in visible]
+        result = []
+        for frame in tab.frames:
+            if not re.match(r"^https://(?:www\.)?allbaro\.or\.kr/", frame.url):
+                continue
+            locator = frame.locator("img")
+            visible = locator.evaluate_all(r"""items => items.flatMap((img, index) => {
+                const src = img.currentSrc || img.src;
+                const box = img.getBoundingClientRect();
+                if (!src || !img.complete || img.naturalWidth < 80 || img.naturalHeight < 60 ||
+                    box.width < 22 || box.height < 22 || getComputedStyle(img).visibility !== 'visible') return [];
+                const url = new URL(src, document.baseURI);
+                if (url.protocol !== 'data:' && url.protocol !== 'blob:' &&
+                    (url.protocol !== 'https:' || !['allbaro.or.kr', 'www.allbaro.or.kr'].includes(url.hostname))) return [];
+                return [{index, src}];
+            })""")
+            result.extend((locator.nth(item["index"]), item["src"]) for item in visible)
+        return result
 
-    previous = {src for _, src in images(page)}
     tabs = list(context.pages)
-    targets = [target for target in cell.locator("button, a, img, svg, [onclick]").all() if target.is_visible()]
-    (targets[0] if len(targets) == 1 else cell).click(no_wait_after=True)
+    previous = {src for tab in portal_pages(context) for _, src in images(tab)}
+    target = cell
+    for selector in ("button, a", "img, svg, [onclick], [title]"):
+        controls = [item for item in cell.locator(selector).all() if item.is_visible()]
+        if len(controls) == 1:
+            target = controls[0]
+            break
+    target.click(no_wait_after=True)
 
-    def find_image():
+    def find_images():
         context.cookies()
-        new_tabs = [tab for tab in portal_pages(context) if tab not in tabs]
-        found = [(tab, image) for tab in new_tabs for image, src in images(tab) if src not in previous]
-        if not new_tabs and SITE.match(page.url):
-            found = [(page, image) for image, src in images(page) if src not in previous]
-        return found
+        new_tabs = [tab for tab in context.pages if tab not in tabs and
+                    re.match(r"^https://(?:www\.)?allbaro\.or\.kr/", tab.url)]
+        found = {}
+        for tab in new_tabs or [page]:
+            for image, src in images(tab):
+                if src not in previous:
+                    found.setdefault(src, (tab, image))
+        return list(found.values())
 
-    photos = wait_for_portal_items(find_image, timeout=12)
-    if len(photos) != 1:
-        raise ValueError("올바로 사진정보에서 해당 건의 첨부사진을 하나로 확인하지 못했습니다.")
-    photo_tab, photo = photos[0]
-    data = photo.screenshot(type="jpeg", quality=75, timeout=5000, scale="css")
+    photos = wait_for_portal_items(find_images, timeout=12)
+    if not photos:
+        raise ValueError("올바로 사진정보를 열었지만 표시된 첨부사진을 찾지 못했습니다.")
+    page.wait_for_timeout(300)
+    photos = find_images() or photos
+    encoded = []
+    total = 0
     try:
-        if photo_tab is not page:
-            photo_tab.close()
-        else:
-            panel = photo.locator("xpath=ancestor::*[.//button[normalize-space(.)='닫기']][1]")
-            controls = [item for item in panel.get_by_role("button", name="닫기", exact=True).all()
-                        if item.is_visible()]
-            if len(controls) == 1:
-                controls[0].click(timeout=2000, no_wait_after=True)
-    except Exception:
-        pass
-    if len(data) > 1_500_000:
-        raise ValueError("올바로 첨부사진 미리보기가 너무 큽니다.")
-    return base64.b64encode(data).decode("ascii")
+        for _, photo in photos:
+            data = photo.screenshot(type="jpeg", quality=75, timeout=5000, scale="css")
+            total += len(data)
+            if total > 3_000_000:
+                raise ValueError("올바로 첨부사진의 미리보기 용량이 너무 큽니다.")
+            encoded.append(base64.b64encode(data).decode("ascii"))
+    finally:
+        photo_tab, photo = photos[0]
+        try:
+            if photo_tab is not page:
+                photo_tab.close()
+            else:
+                panel = photo.locator("xpath=ancestor::*[.//button[normalize-space(.)='닫기']][1]")
+                controls = [item for item in panel.get_by_role("button", name="닫기", exact=True).all()
+                            if item.is_visible()]
+                if len(controls) == 1:
+                    controls[0].click(timeout=2000, no_wait_after=True)
+        except Exception:
+            pass
+    return encoded
 
 
 def lookup_registered_records(context, fields, state):
@@ -835,7 +857,7 @@ def lookup_registered_records(context, fields, state):
         row_index, column = matches[0]
         cell = grid_rows.nth(row_index).locator(":scope > :is(td, th)").nth(column)
         state["step"] = "올바로 첨부사진 열기"
-        state["photo"] = read_registered_photo(context, page, cell)
+        state["photos"] = read_registered_photos(context, page, cell)
 
     previous = records()
     responses = []
