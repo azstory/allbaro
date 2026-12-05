@@ -120,6 +120,7 @@
   #lookup-results :is(th, td) { text-align: left; border-bottom: 1px solid var(--line); padding: 6px; }
   @media (max-width: 620px) { .lookup-fields { grid-template-columns: minmax(0, 1fr); } }
   .record-detail { display:grid; grid-template-columns:minmax(0,1fr) minmax(100px,1fr); gap:10px; }
+  .record-photo { display:grid; align-content:start; gap:8px; }
   .record-photo img { max-height:240px; margin:0; object-fit:contain; }
   @media(max-width:620px) { .record-detail { grid-template-columns:minmax(0,1fr); } }
 </style>
@@ -127,7 +128,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.0</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.1</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -853,11 +854,14 @@ function loadRecordPhoto(date, record, display) {
           if (!response.ok) throw new Error();
           result = await response.json();
         }
-        if (result.status !== "photo" || !result.photo) throw new Error(result.message);
-        const image = document.createElement("img");
-        image.alt = "올바로에 등록된 계량증명서 첨부사진";
-        image.src = "data:image/jpeg;base64," + result.photo;
-        display.replaceChildren(image);
+        const photos = result.photos || (result.photo ? [result.photo] : []);
+        if (result.status !== "photo" || !photos.length) throw new Error(result.message);
+        display.replaceChildren(...photos.map((photo, index) => {
+          const image = document.createElement("img");
+          image.alt = "올바로에 등록된 계량증명서 첨부사진 " + (index + 1);
+          image.src = "data:image/jpeg;base64," + photo;
+          return image;
+        }));
       } finally {
         lookup.disabled = false;
       }
