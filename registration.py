@@ -1,5 +1,5 @@
-import base64
 import datetime
+from decimal import Decimal
 import hashlib
 import queue
 import re
@@ -690,75 +690,17 @@ def login(context, credentials):
 DETAIL_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusMsrstndList.do"
 
 
-def read_registered_photos(context, page, cell):
-    def images(tab):
-        result = []
-        for frame in tab.frames:
-            if not re.match(r"^https://(?:www\.)?allbaro\.or\.kr/", frame.url):
-                continue
-            locator = frame.locator("img")
-            visible = locator.evaluate_all(r"""items => items.flatMap((img, index) => {
-                const src = img.currentSrc || img.src;
-                const box = img.getBoundingClientRect();
-                if (!src || !img.complete || img.naturalWidth < 80 || img.naturalHeight < 60 ||
-                    box.width < 22 || box.height < 22 || getComputedStyle(img).visibility !== 'visible') return [];
-                const url = new URL(src, document.baseURI);
-                if (url.protocol !== 'data:' && url.protocol !== 'blob:' &&
-                    (url.protocol !== 'https:' || !['allbaro.or.kr', 'www.allbaro.or.kr'].includes(url.hostname))) return [];
-                return [{index, src}];
-            })""")
-            result.extend((locator.nth(item["index"]), item["src"]) for item in visible)
-        return result
-
-    tabs = list(context.pages)
-    previous = {src for tab in portal_pages(context) for _, src in images(tab)}
-    target = cell
-    for selector in ("button, a", "img, svg, [onclick], [title]"):
-        controls = [item for item in cell.locator(selector).all() if item.is_visible()]
-        if len(controls) == 1:
-            target = controls[0]
-            break
-    target.click(no_wait_after=True)
-
-    def find_images():
-        context.cookies()
-        new_tabs = [tab for tab in context.pages if tab not in tabs and
-                    re.match(r"^https://(?:www\.)?allbaro\.or\.kr/", tab.url)]
-        found = {}
-        for tab in new_tabs or [page]:
-            for image, src in images(tab):
-                if src not in previous:
-                    found.setdefault(src, (tab, image))
-        return list(found.values())
-
-    photos = wait_for_portal_items(find_images, timeout=12)
-    if not photos:
-        raise ValueError("올바로 사진정보를 열었지만 표시된 첨부사진을 찾지 못했습니다.")
-    page.wait_for_timeout(300)
-    photos = find_images() or photos
-    encoded = []
-    total = 0
-    try:
-        for _, photo in photos:
-            data = photo.screenshot(type="jpeg", quality=75, timeout=5000, scale="css")
-            total += len(data)
-            if total > 3_000_000:
-                raise ValueError("올바로 첨부사진의 미리보기 용량이 너무 큽니다.")
-            encoded.append(base64.b64encode(data).decode("ascii"))
-    finally:
-        photo_tab, photo = photos[0]
-        try:
-            if photo_tab is not page:
-                photo_tab.close()
-            else:
-                panel = photo.locator("xpath=ancestor::*[.//button[normalize-space(.)='닫기']][1]")
-                controls = [item for item in panel.get_by_role("button", name="닫기", exact=True).all()
-                            if item.is_visible()]
-                if len(controls) == 1:
-                    controls[0].click(timeout=2000, no_wait_after=True)
-        except Exception:
-            pass
-    return encoded
+def format_lookup_weight(raw):
+    match = re.fullmatch(r"\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(kg|t|톤)?\s*", raw, re.I)
+    if not match:
+        return ""
+    weight = Decimal(match[1].replace(",", ""))
+    if (match[2] or "t").lower() != "kg":
+        weight *= 1000
+    text = format(weight, ",f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text} kg"
 
 
 def lookup_registered_records(context, fields, state):
@@ -790,7 +732,7 @@ def lookup_registered_records(context, fields, state):
             const cells = row => Array.from(row.cells || []).filter(cell => cell.tagName === 'TD' || cell.tagName === 'TH');
             const normalize = text => text.replace(/\s/g, '');
             const midpoint = cell => { const r = cell.getBoundingClientRect(); return (r.left + r.right) / 2; };
-            const columns = ['계근중량', '공차중량', '전송구분', '인계서번호', '사진정보'];
+            const columns = ['계근중량', '공차중량', '전송구분', '인계서번호'];
             const grids = new Map();
             const gridFor = row => row.closest('.GridMain') || row.closest('table');
             for (const row of rows) {
@@ -813,7 +755,6 @@ def lookup_registered_records(context, fields, state):
                 const values = fields.map(cellText);
                 const positions = grids.get(gridFor(row));
                 const details = {};
-                let photoColumn = -1;
                 if (positions) for (const [label, xs] of positions) {
                     if (xs.size !== 1) continue;
                     const [x] = xs;
@@ -821,43 +762,31 @@ def lookup_registered_records(context, fields, state):
                         const r = cell.getBoundingClientRect();
                         return r.left <= x && x < r.right;
                     });
-                    if (field && label === '사진정보' && (field.matches('[onclick]') || field.querySelector('img, button, a, svg, [onclick], [title]'))) {
-                        photoColumn = Array.from(row.cells).indexOf(field);
-                    } else if (field) details[label] = cellText(field);
+                    if (field) details[label] = cellText(field);
                 }
-                return {values, details, photoColumn};
+                return {values, details};
             });
         }""")
         result = []
-        for index, row_data in enumerate(rows):
+        for row_data in rows:
             cells = row_data["values"]
             timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell))), "")
             vehicle = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
             if not timestamp or not vehicle:
                 continue
             details = row_data["details"]
-            entry = {"vehicle": vehicle, "time": timestamp, "has_photo": row_data["photoColumn"] >= 0}
-            for label in ("계근중량", "공차중량", "인계서번호"):
-                value = details.get(label, "")
-                if re.fullmatch(r"\d+(?:[,.]\d+)*", value):
+            entry = {"vehicle": vehicle, "time": timestamp}
+            for label in ("계근중량", "공차중량"):
+                value = format_lookup_weight(details.get(label, ""))
+                if value:
                     entry[label] = value
+            number = details.get("인계서번호", "")
+            if re.fullmatch(r"\d+", number):
+                entry["인계서번호"] = number
             if details.get("전송구분") in ("자동", "대체", "예외"):
                 entry["전송구분"] = details["전송구분"]
-            result.append((entry, index, row_data["photoColumn"]))
+            result.append(entry)
         return result
-
-    def read_result(rows):
-        if not fields.get("vehicle"):
-            state["records"] = [entry for entry, _, _ in rows]
-            return
-        matches = [(row, column) for entry, row, column in rows
-                   if entry["vehicle"] == fields["vehicle"] and entry["time"] == fields["time"]]
-        if len(matches) != 1 or matches[0][1] < 0:
-            raise ValueError("선택한 등록건의 사진정보 버튼을 하나로 확인하지 못했습니다.")
-        row_index, column = matches[0]
-        cell = grid_rows.nth(row_index).locator(":scope > :is(td, th)").nth(column)
-        state["step"] = "올바로 첨부사진 열기"
-        state["photos"] = read_registered_photos(context, page, cell)
 
     previous = records()
     responses = []
@@ -881,10 +810,10 @@ def lookup_registered_records(context, fields, state):
             if start.input_value() == end.input_value() == fields["date"]:
                 current = records()
                 if current and (current != previous or responses):
-                    read_result(current)
+                    state["records"] = current
                     return
                 if not current and any(item.is_visible() for item in empty.all()) and (responses or previous):
-                    read_result([])
+                    state["records"] = []
                     return
             page.wait_for_timeout(250)
         raise ValueError("올바로에서 선택한 날짜의 결과를 확인하지 못했습니다. 계근현황상세 화면의 조회 결과를 확인해주세요.")
@@ -981,8 +910,7 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 elif kind == "lookup":
                     lookup_registered_records(context, fields, state)
-                    outcome = (("photo", "올바로 첨부사진을 확인했습니다.") if fields.get("vehicle") else
-                               ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다."))
+                    outcome = ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
