@@ -119,16 +119,12 @@
   #lookup-results { width: 100%; border-collapse: collapse; margin-top: 8px; }
   #lookup-results :is(th, td) { text-align: left; border-bottom: 1px solid var(--line); padding: 6px; }
   @media (max-width: 620px) { .lookup-fields { grid-template-columns: minmax(0, 1fr); } }
-  .record-detail { display:grid; grid-template-columns:minmax(0,1fr) minmax(100px,1fr); gap:10px; }
-  .record-photo { display:grid; align-content:start; gap:8px; }
-  .record-photo img { max-height:240px; margin:0; object-fit:contain; }
-  @media(max-width:620px) { .record-detail { grid-template-columns:minmax(0,1fr); } }
 </style>
 </head>
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.1</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.2</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -786,11 +782,6 @@ async function lookupRegistration(inputs) {
           const summary = document.createElement("summary");
           summary.textContent = "상세 조회";
           details.append(summary);
-          const content = document.createElement("div");
-          content.className = "record-detail";
-          const info = document.createElement("div");
-          content.append(info);
-          details.append(content);
           for (const [label, value] of [
             ["계량일시", inputs.date + " " + record.time],
             ["차량번호", record.vehicle],
@@ -799,15 +790,8 @@ async function lookupRegistration(inputs) {
           ]) {
             const line = document.createElement("p");
             line.textContent = label + " · " + value;
-            info.append(line);
+            details.append(line);
           }
-          const photo = document.createElement("div");
-          photo.className = "record-photo";
-          photo.textContent = record.has_photo ? "첨부사진을 불러오고 있습니다." : "올바로 목록에서 첨부사진을 확인할 수 없습니다.";
-          content.append(photo);
-          if (record.has_photo) details.addEventListener("toggle", () => {
-            if (details.open && !photo.querySelector("img")) loadRecordPhoto(inputs.date, record, photo);
-          });
           row.insertCell().append(details);
         }
         table.hidden = !result.records.length;
@@ -825,52 +809,6 @@ async function lookupRegistration(inputs) {
   } finally {
     button.disabled = false;
   }
-}
-let photoQueue = Promise.resolve();
-function loadRecordPhoto(date, record, display) {
-  if (display.dataset.loading) return;
-  display.dataset.loading = "true";
-  photoQueue = photoQueue.then(async () => {
-    const lookup = el("lookup-button");
-    try {
-      if (!display.isConnected || date !== el("lookup-date").value) return;
-      if (lookup.disabled) {
-        display.textContent = "등록 내역 조회가 끝난 뒤 상세 조회를 다시 열어주세요.";
-        return;
-      }
-      lookup.disabled = true;
-      try {
-        display.textContent = "첨부사진을 불러오고 있습니다.";
-        let response = await fetch("./api/registration-lookup", {
-          method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({date, vehicle:record.vehicle, time:record.time}), redirect:"error"
-        });
-        let result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        const id = result.id;
-        for (let attempt = 0; attempt < 45 && ["queued","running"].includes(result.status); attempt++) {
-          await new Promise(resolve => setTimeout(resolve, 1200));
-          response = await fetch("./api/registration/" + encodeURIComponent(id), {cache:"no-store", redirect:"error"});
-          if (!response.ok) throw new Error();
-          result = await response.json();
-        }
-        const photos = result.photos || (result.photo ? [result.photo] : []);
-        if (result.status !== "photo" || !photos.length) throw new Error(result.message);
-        display.replaceChildren(...photos.map((photo, index) => {
-          const image = document.createElement("img");
-          image.alt = "올바로에 등록된 계량증명서 첨부사진 " + (index + 1);
-          image.src = "data:image/jpeg;base64," + photo;
-          return image;
-        }));
-      } finally {
-        lookup.disabled = false;
-      }
-    } catch (error) {
-      display.textContent = error.message || "올바로 첨부사진을 불러오지 못했습니다.";
-    } finally {
-      delete display.dataset.loading;
-    }
-  });
 }
 </script>
 </body>
