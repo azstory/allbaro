@@ -715,30 +715,36 @@ def open_registered_record(context, fields, state):
 
     state["step"] = "일치한 등록 내역 찾기"
     vehicle = fields["vehicle"]
-    stamp = fields["date"] + " " + fields["time"] if fields["time"] else fields["date"]
-    pattern = re.compile(r"^" + re.escape(stamp) + (r"(?::\d{2})?$" if fields["time"] else r"\s+\d{2}:\d{2}(?::\d{2})?$"))
+    requested_time = fields["time"]
+    pattern = re.compile(re.escape(fields["date"]) + r"\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
 
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
-    def matches():
+    def records():
         result = []
-        for edit in page.get_by_role("button", name="수정", exact=True).all():
-            if not edit.is_visible():
-                continue
-            cells = edit.locator("xpath=ancestor::tr[1]").locator(":scope > td").all_text_contents()
-            if not cells or not any(pattern.fullmatch(cell.strip()) for cell in cells):
-                continue
+        for item in page.locator("tr:visible").all():
+            cells = item.locator(":scope > td").all_text_contents()
+            timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell.strip()))), "")
             registered = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
-            if same_manifest_vehicle(registered, vehicle) or (
-                re.fullmatch(r"\d{4}", vehicle) and re.fullmatch(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}", registered)
-                and registered.endswith(vehicle)
-            ):
-                result.append((edit, registered))
+            if not timestamp or not registered:
+                continue
+            buttons = [button for button in item.get_by_role("button", name="수정", exact=True).all()
+                       if button.is_visible()]
+            result.append((registered, timestamp, buttons))
         return result
 
-    edits = wait_for_portal_items(matches, timeout=8)
+    rows = wait_for_portal_items(records, timeout=8)
+    if not vehicle:
+        state["records"] = [{"vehicle": registered, "time": timestamp, "editable": len(buttons) == 1 and
+                             sum((other, when) == (registered, timestamp) for other, when, _ in rows) == 1}
+                            for registered, timestamp, buttons in rows]
+        return
+    edits = [(buttons[0], registered) for registered, timestamp, buttons in rows
+             if len(buttons) == 1 and (same_manifest_vehicle(registered, vehicle) or
+                 (len(vehicle) == 4 and registered.endswith(vehicle))) and
+             (not requested_time or timestamp == requested_time or timestamp[:5] == requested_time)]
     if len(edits) != 1:
-        raise ValueError(f"일치하는 등록건이 {len(edits)}개입니다. 계량 날짜, 차량번호, 계량 시각을 확인하세요.")
+        raise ValueError(f"일치하는 등록건이 {len(edits)}개입니다. 날짜로 다시 조회해 주세요.")
     state["step"] = "등록건 수정 안내 확인"
     edit, registered_plate = edits[0]
     edit.click(no_wait_after=True)
@@ -858,7 +864,10 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
                 elif kind == "edit":
                     open_registered_record(context, fields, state)
-                    outcome = ("opened", "PC 전용 Chrome에 올바로 수정창을 열었습니다.")
+                    if fields["vehicle"]:
+                        outcome = ("opened", "PC 전용 Chrome에 올바로 수정창을 열었습니다.")
+                    else:
+                        outcome = ("listed", f"등록 내역 {len(state['records'])}건을 조회했습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
