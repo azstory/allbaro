@@ -257,7 +257,12 @@ def choose_manifest(page, fields, vehicle, state):
     button(panel, "선택").click()
     selected = record["number"]
     state["step"] = "인계서번호 입력 반영 확인"
-    if not wait_for_portal_items(lambda: [selected] if number.input_value().strip() == selected else [], timeout=4):
+    def confirmed_number():
+        manifest = row(page, "인계서번호")
+        number = only(manifest.locator(CONTROL), "인계서번호")
+        return [selected] if number.input_value().strip() == selected else []
+
+    if not wait_for_portal_items(confirmed_number, timeout=4):
         raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
     return selected
 
