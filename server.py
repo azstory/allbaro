@@ -462,10 +462,17 @@ class Handler(BaseHTTPRequestHandler):
             date = inputs["date"].strip()
             if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
                 raise ValueError("계량 날짜를 입력하세요.")
-            datetime.date.fromisoformat(date)
-            state = registry.enqueue_lookup({"date": date})
+            selected = datetime.date.fromisoformat(date)
+            fields = {"date": date}
+            if inputs.get("pending") is True:
+                today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
+                if selected >= today:
+                    raise ValueError("마지막 등록 완료일은 오늘보다 앞선 날짜를 선택하세요.")
+                fields = {"date": (selected + datetime.timedelta(days=1)).isoformat(),
+                          "end": today.isoformat(), "pending": True}
+            state = registry.enqueue_lookup(fields)
         except (ValueError, TypeError, KeyError, AttributeError):
-            self.respond(400, {"error": "조회 조건과 올바로 로그인 상태를 확인하세요."})
+            self.respond(400, {"error": "조회 날짜와 올바로 로그인 상태를 확인하세요."})
             return
         self.respond(202, state)
 
