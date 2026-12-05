@@ -223,7 +223,7 @@
       <button id="lookup-button" type="submit">조회</button>
       <p id="lookup-status" role="status"></p>
       <table id="lookup-results" hidden>
-        <thead><tr><th scope="col">차량번호</th><th scope="col">계량 시각</th><th scope="col">수정</th></tr></thead>
+        <thead><tr><th scope="col">차량번호</th><th scope="col">계량 시각</th><th scope="col">상세 조회</th></tr></thead>
         <tbody id="lookup-rows"></tbody>
       </table>
     </form>
@@ -756,8 +756,8 @@ async function lookupRegistration(inputs) {
   if (button.disabled) return;
   button.disabled = true;
   const table = el("lookup-results");
-  if (!inputs.vehicle) table.hidden = true;
-  status.textContent = inputs.vehicle ? "올바로 수정창을 여는 중입니다." : "올바로 등록 내역을 조회하고 있습니다.";
+  table.hidden = true;
+  status.textContent = "올바로 등록 내역을 조회하고 있습니다.";
   try {
     let response = await fetch("./api/registration-lookup", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(inputs), redirect:"error"
@@ -778,18 +778,21 @@ async function lookupRegistration(inputs) {
           const row = rows.insertRow();
           row.insertCell().textContent = record.vehicle;
           row.insertCell().textContent = record.time;
-          const cell = row.insertCell();
-          if (record.editable) {
-            const edit = document.createElement("button");
-            edit.type = "button";
-            edit.textContent = "수정창 열기";
-            edit.addEventListener("click", () => lookupRegistration({
-              date:inputs.date, vehicle:record.vehicle, time:record.time
-            }));
-            cell.append(edit);
-          } else {
-            cell.textContent = "—";
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "상세 조회";
+          details.append(summary);
+          for (const [label, value] of [
+            ["계량일시", inputs.date + " " + record.time],
+            ["차량번호", record.vehicle],
+            ...["계근중량", "공차중량", "전송구분", "인계서번호"]
+              .filter(label => record[label]).map(label => [label, record[label]])
+          ]) {
+            const line = document.createElement("p");
+            line.textContent = label + " · " + value;
+            details.append(line);
           }
+          row.insertCell().append(details);
         }
         table.hidden = !result.records.length;
         return;
