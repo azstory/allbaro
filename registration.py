@@ -689,7 +689,7 @@ def login(context, credentials):
 DETAIL_PATH = "/siren/cc/ee/idxCcEeIotEqpmnSttusMsrstndList.do"
 
 
-def open_registered_record(context, fields, state):
+def lookup_registered_records(context, fields, state):
     state["step"] = "등록 내역 조회 화면 열기"
     page = next((tab for tab in portal_pages(context)
                  if urlsplit(tab.url).path == DETAIL_PATH and signed_in(tab)), None)
@@ -713,93 +713,70 @@ def open_registered_record(context, fields, state):
     if not search.value.ok:
         raise ValueError("올바로에서 등록 내역 조회에 실패했습니다.")
 
-    state["step"] = "일치한 등록 내역 찾기"
-    vehicle = fields["vehicle"]
-    requested_time = fields["time"]
+    state["step"] = "등록 내역 읽기"
     pattern = re.compile(re.escape(fields["date"]) + r"\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
-
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
     def records():
+        rows = page.locator("tr:visible").evaluate_all(r"""rows => {
+            const cellText = cell => (cell.innerText || cell.textContent || '').trim();
+            const cells = row => Array.from(row.cells || []).filter(cell => cell.tagName === 'TD' || cell.tagName === 'TH');
+            const normalize = text => text.replace(/\s/g, '');
+            const midpoint = cell => { const r = cell.getBoundingClientRect(); return (r.left + r.right) / 2; };
+            const columns = ['계근중량', '공차중량', '전송구분', '인계서번호'];
+            const grids = new Map();
+            const gridFor = row => row.closest('.GridMain') || row.closest('table');
+            for (const row of rows) {
+                const grid = gridFor(row);
+                if (!grid) continue;
+                const fields = cells(row);
+                const headings = fields.map(cell => normalize(cellText(cell)));
+                if (!headings.includes('차량번호') || !headings.includes('계근중량')) continue;
+                if (!grids.has(grid)) grids.set(grid, new Map());
+                const positions = grids.get(grid);
+                for (const cell of fields) {
+                    const label = normalize(cellText(cell));
+                    if (!columns.includes(label) || !cell.getBoundingClientRect().width) continue;
+                    if (!positions.has(label)) positions.set(label, new Set());
+                    positions.get(label).add(Math.round(midpoint(cell)));
+                }
+            }
+            return rows.map(row => {
+                const fields = cells(row);
+                const values = fields.map(cellText);
+                const positions = grids.get(gridFor(row));
+                const details = {};
+                if (positions) for (const [label, xs] of positions) {
+                    if (xs.size !== 1) continue;
+                    const [x] = xs;
+                    const field = fields.find(cell => {
+                        const r = cell.getBoundingClientRect();
+                        return r.left <= x && x < r.right;
+                    });
+                    if (field) details[label] = cellText(field);
+                }
+                return {values, details};
+            });
+        }""")
         result = []
-        for item in page.locator("tr:visible").all():
-            cells = item.locator(":scope > td").all_text_contents()
-            timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell.strip()))), "")
-            registered = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
-            if not timestamp or not registered:
+        for row_data in rows:
+            cells = row_data["values"]
+            timestamp = next((match.group(1) for cell in cells if (match := pattern.fullmatch(cell))), "")
+            vehicle = next((plate(cell) for cell in cells if plate_pattern.fullmatch(plate(cell))), "")
+            if not timestamp or not vehicle:
                 continue
-            buttons = [button for button in item.get_by_role("button", name="수정", exact=True).all()
-                       if button.is_visible()]
-            result.append((registered, timestamp, buttons))
+            details = row_data["details"]
+            entry = {"vehicle": vehicle, "time": timestamp}
+            for label in ("계근중량", "공차중량", "인계서번호"):
+                value = details.get(label, "")
+                if re.fullmatch(r"\d+(?:[,.]\d+)*", value):
+                    entry[label] = value
+            if details.get("전송구분") in ("자동", "대체", "예외"):
+                entry["전송구분"] = details["전송구분"]
+            result.append(entry)
         return result
 
-    rows = wait_for_portal_items(records, timeout=8)
-    if not vehicle:
-        state["records"] = [{"vehicle": registered, "time": timestamp, "editable": len(buttons) == 1 and
-                             sum((other, when) == (registered, timestamp) for other, when, _ in rows) == 1}
-                            for registered, timestamp, buttons in rows]
-        return
-    edits = [(buttons[0], registered) for registered, timestamp, buttons in rows
-             if len(buttons) == 1 and (same_manifest_vehicle(registered, vehicle) or
-                 (len(vehicle) == 4 and registered.endswith(vehicle))) and
-             (not requested_time or timestamp == requested_time or timestamp[:5] == requested_time)]
-    if len(edits) != 1:
-        raise ValueError(f"일치하는 등록건이 {len(edits)}개입니다. 날짜로 다시 조회해 주세요.")
-    state["step"] = "등록건 수정 안내 확인"
-    edit, registered_plate = edits[0]
-    edit.click(no_wait_after=True)
-    question = page.get_by_text(re.compile(r"^\s*수정\s*하시겠습니까\s*[?？]\s*$"))
-    question.wait_for(state="visible", timeout=6000)
-    panel = question.locator("xpath=ancestor::*[.//button[normalize-space(.)='확인']][1]")
-    button(panel, "확인").click(timeout=5000, no_wait_after=True)
-
-    state["step"] = "등록건 수정창 열림 확인"
-
-    def edit_forms():
-        context.cookies()
-        forms = []
-        for tab in portal_pages(context):
-            path = urlsplit(tab.url).path
-            if not path.startswith("/siren/cc/ee/") or path in (DETAIL_PATH, WEIGHING_PATH):
-                continue
-            values = tab.evaluate(r"""() => {
-                const visible = element => element.getClientRects().length &&
-                    getComputedStyle(element).visibility === 'visible';
-                const cells = label => {
-                    const headers = [...document.querySelectorAll('th, td')].filter(cell =>
-                        visible(cell) && cell.textContent.replace(/[\s*＊]/g, '') === label);
-                    if (headers.length !== 1) return [];
-                    return [...headers[0].parentElement.cells].filter(cell => cell !== headers[0] && visible(cell));
-                };
-                const inputs = (label, selector) => cells(label).flatMap(cell => [...cell.querySelectorAll(selector)])
-                    .filter(visible);
-                const date = inputs('계량일시', 'input:not([type=hidden])')[0]?.value;
-                const selects = inputs('계량일시', 'select');
-                const time = selects.length === 2 ? selects.map(control =>
-                    (control.selectedOptions[0]?.textContent.trim().match(/^\d{1,2}/)?.[0] || '')
-                        .padStart(2, '0')).join(':') : (
-                    inputs('계량일시', 'input[type=time]')[0]?.value ||
-                    cells('계량일시').map(cell => cell.innerText.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/)?.[0]).find(Boolean) || '');
-                const vehicle = cells('차량번호').flatMap(cell => [
-                    ...[...cell.querySelectorAll('select')].map(control => control.selectedOptions[0]?.textContent.trim()),
-                    ...[...cell.querySelectorAll('input:not([type=hidden])')].filter(visible).map(control => control.value),
-                    cell.innerText.trim()
-                ]).filter(Boolean);
-                const number = inputs('인계서번호', 'input:not([type=hidden])')[0]?.value ||
-                    cells('인계서번호').map(cell => cell.innerText.trim()).find(value => /^\d+$/.test(value));
-                return {date, time, vehicle, number};
-            }""")
-            if (values.get("date") == fields["date"] and
-                    (not requested_time or values.get("time") == requested_time[:5]) and
-                    any(same_manifest_vehicle(value, registered_plate) for value in values["vehicle"]) and
-                    re.fullmatch(r"\d+", (values.get("number") or "").strip())):
-                forms.append(tab)
-        return forms
-
-    forms = wait_for_portal_items(edit_forms, timeout=15)
-    if len(forms) != 1:
-        raise ValueError("올바로 수정창에서 선택한 건의 날짜·차량번호·인계서번호를 확인하지 못했습니다. PC에 열린 올바로 창을 확인하세요.")
-    forms[0].bring_to_front()
+    state["records"] = wait_for_portal_items(records, timeout=8)
 
 
 class Registration:
@@ -830,7 +807,7 @@ class Registration:
             self.pending.put_nowait(("register", self.state, fields, image, digest))
             return dict(self.state)
 
-    def enqueue_edit(self, fields):
+    def enqueue_lookup(self, fields):
         with self.lock:
             if not self.signed_in or not self.ready:
                 raise ValueError("올바로에 먼저 로그인하세요.")
@@ -838,7 +815,7 @@ class Registration:
                 raise ValueError("앞선 요청을 처리 중입니다.")
             self.state = {"id": secrets.token_hex(12), "status": "queued",
                           "message": "등록 내역 조회를 요청했습니다.", "save_started": False}
-            self.pending.put_nowait(("edit", self.state, fields, None, None))
+            self.pending.put_nowait(("lookup", self.state, fields, None, None))
             return dict(self.state)
 
     def enqueue_login(self, username, password, starting=False, remember=None):
@@ -889,12 +866,9 @@ class Registration:
                             outcome = ("signed_in", "올바로 로그인과 PC 저장을 확인했습니다.")
                         except Exception:
                             outcome = ("signed_in", "올바로 로그인은 됐지만 PC에 로그인 정보를 저장하지 못했습니다.")
-                elif kind == "edit":
-                    open_registered_record(context, fields, state)
-                    if fields["vehicle"]:
-                        outcome = ("opened", "PC 전용 Chrome에 올바로 수정창을 열었습니다.")
-                    else:
-                        outcome = ("listed", f"등록 내역 {len(state['records'])}건을 조회했습니다.")
+                elif kind == "lookup":
+                    lookup_registered_records(context, fields, state)
+                    outcome = ("listed", f"올바로 등록 내역 {len(state['records'])}건을 확인했습니다.")
                 else:
                     submit(context, fields, image, state)
                     outcome = ("saved", "올바로 저장 완료를 확인했습니다. 안내창이 남아 있으면 닫아주세요."
