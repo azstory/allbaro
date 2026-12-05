@@ -94,7 +94,7 @@ def select_option(select, matches, label):
     return text
 
 
-def read_manifest_records(page, state, allow_empty=False):
+def read_manifest_records(page, state):
     state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
@@ -204,9 +204,6 @@ def read_manifest_records(page, state, allow_empty=False):
     while not records and time.monotonic() < deadline:
         time.sleep(0.2)
         records = rows.evaluate_all(read_grid)
-    if not records and allow_empty:
-        if any(item.is_visible() for item in page.get_by_text(re.compile(r"총\s*0\s*건")).all()):
-            return rows, title, []
     if not records:
         grid_info = title.evaluate(r"""element => {
             const normalize = text => (text || '').replace(/\s/g, '');
@@ -858,13 +855,12 @@ def lookup_pending_records(context, fields, state):
         raise ValueError("미등록 조회를 시작하려면 PC에 열려 있는 대체전송 입력창을 닫아주세요.")
     lookup_registered_records(context, fields, state)
     registered = state.pop("records")
-    registered_ids = {entry["인계서번호"] for entry in registered if entry.get("인계서번호")}
     first = datetime.date.fromisoformat(fields["date"])
     last = datetime.date.fromisoformat(fields["end"])
     days = []
     for offset in range((last - first).days + 1):
         date = (first + datetime.timedelta(days=offset)).isoformat()
-        state["message"] = f"{date} 인계서를 확인하고 있습니다."
+        state["message"] = f"{date} 차량번호를 확인하고 있습니다."
         day = {"date": date, "vehicles": []}
         page = None
         try:
@@ -872,19 +868,27 @@ def lookup_pending_records(context, fields, state):
             select_weighing_kind(page, state)
             set_value(only(row(page, "계량일시").locator(CONTROL), "계량 날짜"), date)
             set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), date)
-            _, _, manifests = read_manifest_records(page, state, allow_empty=True)
-            seen = set()
-            for item in manifests:
-                number = item["number"]
-                if item["received"] != date or number in seen or number in registered_ids:
-                    continue
-                seen.add(number)
-                uncertain = any(entry["date"] == date and not entry.get("인계서번호") and
-                                same_manifest_vehicle(item["vehicle"], entry["vehicle"]) for entry in registered)
-                day["vehicles"].append({"vehicle": item["vehicle"], "manifest": number,
-                                        "uncertain": uncertain})
+            page.wait_for_timeout(500)
+            vehicles = row(page, "차량번호").locator("select")
+            if vehicles.count() != 1:
+                raise ValueError("차량번호 선택 목록을 확인하지 못했습니다.")
+            plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
+            deadline = time.monotonic() + 5
+            current = []
+            while time.monotonic() < deadline:
+                options = vehicles.locator("option").evaluate_all(
+                    "(options) => options.filter(item => !item.disabled).map(item => item.text.trim())")
+                current = list(dict.fromkeys(text for text in options if plate_pattern.fullmatch(plate(text))))
+                if current:
+                    break
+                page.wait_for_timeout(250)
+            if not current:
+                raise ValueError("차량번호 목록에 표시되는 차량을 확인하지 못했습니다.")
+            existing = [entry["vehicle"] for entry in registered if entry["date"] == date]
+            day["vehicles"] = [{"vehicle": value} for value in current
+                               if not any(same_manifest_vehicle(value, saved) for saved in existing)]
         except Exception:
-            day["error"] = f"{date} 인계서 목록을 확인하지 못했습니다."
+            day["error"] = "올바로 차량번호 목록을 확인하지 못했습니다."
         finally:
             if page is not None and not page.is_closed():
                 page.close()
