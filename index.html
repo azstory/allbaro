@@ -115,7 +115,9 @@
   }
   .lookup-panel { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
   .lookup-panel summary { font-weight: 650; padding: 6px 0; }
-  .lookup-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lookup-fields { grid-template-columns: minmax(0, 260px); }
+  #lookup-results { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  #lookup-results :is(th, td) { text-align: left; border-bottom: 1px solid var(--line); padding: 6px; }
   @media (max-width: 620px) { .lookup-fields { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
@@ -217,11 +219,13 @@
     <form id="lookup-form">
       <div class="fields lookup-fields">
         <label>계량 날짜 <input id="lookup-date" type="date" required></label>
-        <label>차량번호 <input id="lookup-vehicle" type="text" placeholder="전체 또는 끝 4자리" maxlength="20" required></label>
-        <label>계량 시각 (선택) <input id="lookup-time" type="time"></label>
       </div>
-      <button id="lookup-button" type="submit">조회 후 수정창 열기</button>
+      <button id="lookup-button" type="submit">조회</button>
       <p id="lookup-status" role="status"></p>
+      <table id="lookup-results" hidden>
+        <thead><tr><th scope="col">차량번호</th><th scope="col">계량 시각</th><th scope="col">수정</th></tr></thead>
+        <tbody id="lookup-rows"></tbody>
+      </table>
     </form>
   </details>
 </main>
@@ -740,15 +744,21 @@ el("register").addEventListener("click", async () => {
   }
 });
 
-el("lookup-form").addEventListener("submit", async event => {
+el("lookup-form").addEventListener("submit", event => {
   event.preventDefault();
+  lookupRegistration({date:el("lookup-date").value});
+});
+el("lookup-date").addEventListener("change", () => { el("lookup-results").hidden = true; });
+
+async function lookupRegistration(inputs) {
   const button = el("lookup-button");
   const status = el("lookup-status");
   if (button.disabled) return;
   button.disabled = true;
-  status.textContent = "올바로 등록 내역을 조회하고 있습니다.";
+  const table = el("lookup-results");
+  if (!inputs.vehicle) table.hidden = true;
+  status.textContent = inputs.vehicle ? "올바로 수정창을 여는 중입니다." : "올바로 등록 내역을 조회하고 있습니다.";
   try {
-    const inputs = Object.fromEntries(["date", "vehicle", "time"].map(key => [key, el("lookup-" + key).value]));
     let response = await fetch("./api/registration-lookup", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(inputs), redirect:"error"
     });
@@ -760,6 +770,30 @@ el("lookup-form").addEventListener("submit", async event => {
     const id = result.id;
     for (let attempt = 0; attempt < 40; attempt++) {
       status.textContent = result.message;
+      if (result.status === "listed") {
+        const rows = el("lookup-rows");
+        rows.replaceChildren();
+        if (inputs.date !== el("lookup-date").value) return;
+        for (const record of result.records) {
+          const row = rows.insertRow();
+          row.insertCell().textContent = record.vehicle;
+          row.insertCell().textContent = record.time;
+          const cell = row.insertCell();
+          if (record.editable) {
+            const edit = document.createElement("button");
+            edit.type = "button";
+            edit.textContent = "수정창 열기";
+            edit.addEventListener("click", () => lookupRegistration({
+              date:inputs.date, vehicle:record.vehicle, time:record.time
+            }));
+            cell.append(edit);
+          } else {
+            cell.textContent = "—";
+          }
+        }
+        table.hidden = !result.records.length;
+        return;
+      }
       if (!["queued", "running"].includes(result.status)) return;
       await new Promise(resolve => setTimeout(resolve, 1500));
       response = await fetch("./api/registration/" + encodeURIComponent(id), {cache:"no-store", redirect:"error"});
@@ -772,7 +806,7 @@ el("lookup-form").addEventListener("submit", async event => {
   } finally {
     button.disabled = false;
   }
-});
+}
 </script>
 </body>
 </html>
