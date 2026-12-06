@@ -53,6 +53,7 @@ def weighing(row):
 def extract(raw):
     fields = {}
     note = ""
+    candidate = None
     value = raw.get("date")
     if isinstance(value, str) and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value):
         try:
@@ -84,6 +85,7 @@ def extract(raw):
         net = kg(raw.get("netKg"))
         deduction = kg(raw.get("deductionKg"))
         if tare is None or net is None:
+            candidate = {"gross": str(gross[0]), "time": gross[1]}
             note = "공차중량과 실중량으로 검산할 수 없어 총중량과 시각을 비워뒀습니다. 원본을 확인하세요."
         elif gross[0] <= tare or gross[0] - tare != net + (deduction or 0):
             note = "총중량·공차중량·실중량이 맞지 않아 총중량과 시각을 비워뒀습니다."
@@ -91,10 +93,13 @@ def extract(raw):
             fields["gross"] = str(gross[0])
             fields["time"] = gross[1]
             note = f"AI가 읽은 줄 · {label} {gross[0]:,} kg / {gross[1]}"
-    return {"fields": fields, "note": note or "총중량과 같은 줄의 시각을 확인하지 못했습니다."}
+    result = {"fields": fields, "note": note or "총중량과 같은 줄의 시각을 확인하지 못했습니다."}
+    if candidate:
+        result["weightCandidate"] = candidate
+    return result
 
 
-JSON_EXAMPLE = '{"date":null,"vehicle":null,"gross":null,"tare":null,"first":{"kg":null,"time":null},"second":null,"netKg":null,"deductionKg":null}'
+JSON_EXAMPLE = '{"date":null,"vehicle":null,"gross":null,"tare":null,"first":{"kg":null,"time":null},"second":{"kg":null,"time":null},"netKg":null,"deductionKg":null}'
 
 
 def read_model(image, endpoint, prompt, timeout, *, schema=JSON_EXAMPLE, max_tokens=768):
