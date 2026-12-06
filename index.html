@@ -113,25 +113,46 @@
     .transfer-row { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 7px 0; }
     .transfer-row > label { padding-top: 0; }
   }
-  .lookup-panel { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
-  .lookup-panel summary { font-weight: 650; padding: 6px 0; }
-  .lookup-fields { grid-template-columns: minmax(0, 260px); }
-  #lookup-results { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  .lookup-menu {
+    margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper);
+  }
+  .lookup-panel + .lookup-panel { border-top: 1px solid var(--line); }
+  .lookup-panel > summary {
+    min-height: 48px; padding: 11px 14px; font-weight: 650; list-style: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .lookup-panel > summary::-webkit-details-marker { display: none; }
+  .lookup-panel > summary::after {
+    content: ""; width: 7px; height: 7px; border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor; transform: rotate(45deg); margin-right: 4px;
+  }
+  .lookup-panel[open] > summary::after { transform: rotate(225deg); }
+  .lookup-panel > form {
+    display: grid; grid-template-columns: minmax(0, 260px) auto minmax(0, 1fr); align-items: end; justify-content: start;
+    gap: 8px 10px; padding: 0 14px 14px;
+  }
+  .lookup-panel .lookup-fields { display: block; margin: 0; }
+  .lookup-panel > form > :is(p, table, #pending-results) { grid-column: 1 / -1; }
+  #pending-button { grid-column: 2; grid-row: 1; }
+  #lookup-results { width: 100%; border-collapse: collapse; margin-top: 4px; }
   #lookup-results :is(th, td) { text-align: left; border-bottom: 1px solid var(--line); padding: 6px; }
-  @media (max-width: 620px) { .lookup-fields { grid-template-columns: minmax(0, 1fr); } }
+  #lookup-results :is(th, td):nth-child(2) { white-space: nowrap; }
+  @media (max-width: 420px) {
+    .lookup-panel > form { grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; }
+  }
 </style>
 </head>
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.11</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.12</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
     </div>
   </header>
   <details class="account-panel">
-    <summary>올바로 로그인</summary>
+    <summary>로그인 설정</summary>
     <p id="update-stamp" class="hint" hidden></p>
     <form id="allbaro-login" autocomplete="on">
       <div class="fields">
@@ -187,7 +208,7 @@
       <div class="transfer-row">
         <label for="received">인수일자</label>
         <div><input id="received" type="date" aria-describedby="received-hint">
-          <p id="received-hint" class="hint">계량 날짜와 같은 날짜가 자동 입력됩니다. 필요한 경우 수정할 수 있습니다.</p></div>
+          <p id="received-hint" class="hint">기본값은 계량 날짜입니다.</p></div>
       </div>
       <div class="transfer-row">
         <label for="vehicle">차량번호</label>
@@ -201,8 +222,8 @@
       </div>
       <div class="transfer-row">
         <label for="manifest-number">인계서번호</label>
-        <div><input id="manifest-number" type="text" readonly placeholder="자동 등록 중 조회" aria-describedby="manifest-hint">
-          <p id="manifest-hint" class="hint">일치하는 인계서를 찾으면 여기에 표시됩니다.</p></div>
+        <div><input id="manifest-number" type="text" readonly placeholder="등록 시 조회" aria-describedby="manifest-hint">
+          <p id="manifest-hint" class="hint">자동 등록 중 인계서번호를 확인합니다.</p></div>
       </div>
         </div>
       </div>
@@ -215,8 +236,9 @@
       </div>
     </div>
   </section>
+  <section class="lookup-menu" aria-label="조회 메뉴">
   <details class="lookup-panel">
-    <summary>기존 등록건 조회</summary>
+    <summary>등록 내역</summary>
     <form id="lookup-form">
       <div class="fields lookup-fields">
         <label>계량 날짜 <input id="lookup-date" type="date" required></label>
@@ -230,7 +252,7 @@
     </form>
   </details>
   <details class="lookup-panel">
-    <summary>날짜별 미등록 확인</summary>
+    <summary>미등록 차량</summary>
     <form id="pending-form">
       <div class="fields lookup-fields">
         <label>마지막 등록 완료일 <input id="pending-date" type="date" required></label>
@@ -241,6 +263,7 @@
       <div id="pending-results"></div>
     </form>
   </details>
+  </section>
 </main>
 <script>
 function parseReceipt(raw) {
