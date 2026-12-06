@@ -124,7 +124,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.6</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.7</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -344,6 +344,31 @@ async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = f
 }
 
 
+function weightFromZeroSuffix(raw) {
+  const amount = String.raw`(\d{1,3}(?:[ \t]*,[ \t]*\d{3})+|\d{3,8})`;
+  const time = String.raw`\b([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[ \t|]+`;
+  const suffix = String.raw`[ \t|]+[0O][ \t|]*$`;
+  const timed = new RegExp(time + amount + suffix, "i");
+  const net = new RegExp(String.raw`^.*?(?<![\d,])` + amount + suffix, "i");
+  const kg = value => Number(value.replace(/[,\s]/g, ""));
+  const rows = raw.split(/\r?\n/);
+  const weighings = [];
+  const netWeights = new Set();
+  for (const line of rows) {
+    const match = timed.exec(line);
+    if (match) weighings.push({time:match[1].padStart(2,"0") + ":" + match[2], value:kg(match[3])});
+    else {
+      const value = net.exec(line);
+      if (value) netWeights.add(kg(value[1]));
+    }
+  }
+  if (weighings.length !== 2 || weighings[0].time === weighings[1].time) return null;
+  const [tare, gross] = weighings.sort((a,b) => a.value - b.value);
+  if (tare.value <= 0 || gross.value > 10000000 || gross.value <= tare.value ||
+      !netWeights.has(gross.value - tare.value)) return null;
+  return {gross:String(gross.value), time:gross.time};
+}
+
 function weightFromOCR(scans) {
   const timed = new Map();
   const untimed = new Set();
@@ -376,6 +401,12 @@ function weightFromOCR(scans) {
   const candidates = [...timed.values()].filter(gross =>
     [...timed.values()].some(tare => tare.value < gross.value && tare.time !== gross.time &&
       untimed.has(gross.value - tare.value)));
+  if (!candidates.length) {
+    const recovered = scans.map(scan => weightFromZeroSuffix(scan.normalize("NFKC"))).filter(Boolean);
+    if (recovered.length && recovered.every(value => value.gross === recovered[0].gross && value.time === recovered[0].time)) {
+      return recovered[0];
+    }
+  }
   if (candidates.length !== 1) return null;
   return {gross:String(candidates[0].value), time:candidates[0].time};
 }
