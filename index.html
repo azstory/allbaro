@@ -59,17 +59,15 @@
   button:disabled { opacity: .58; cursor: wait; }
   :focus-visible { outline: 2px solid var(--pine); outline-offset: 3px; }
   .transfer-body {
-    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "measure photo" "commands commands"; gap: 14px;
+    display: grid; grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "photo" "commands"; gap: 14px;
   }
-  .measurement-panel, .photo-panel {
+  .photo-panel {
     min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
   }
-  .measurement-panel { grid-area: measure; }
   .photo-panel { grid-area: photo; }
   .pane-heading { padding: 10px 16px; background: #eeebe0; border-radius: 11px 11px 0 0; }
   .pane-heading p, .hint, #status { color: var(--muted); font-size: .875rem; }
-  .measurement-fields { padding: 8px 16px; }
   .transfer-row {
     display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 10px; align-items: start;
     border-bottom: 1px solid var(--line); padding: 10px 0;
@@ -103,7 +101,7 @@
   @media (max-width: 760px) {
     main { padding: 12px 10px 24px; }
     .app-header { padding: 12px; }
-    .transfer-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "photo" "measure" "commands"; gap: 10px; }
+    .transfer-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "photo" "commands"; gap: 10px; }
     .preview-surface img { max-height: 125px; }
     #register { width: 100%; }
     #retry { width: 100%; }
@@ -140,12 +138,17 @@
   @media (max-width: 420px) {
     .lookup-panel > form { grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; }
   }
+  #saved-record { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+  #saved-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 0; }
+  #saved-fields dt { font-weight: 600; }
+  #saved-fields dd { margin: 0; overflow-wrap: anywhere; }
+  #confirm-weight { margin: 0 16px 12px; }
 </style>
 </head>
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.12</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.13</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -171,8 +174,8 @@
     <div class="transfer-body">
       <div class="photo-panel">
       <div class="attachment">
-        <header class="pane-heading"><h2>계량증명서 사진</h2></header>
-        <label class="photo-picker" for="photo">사진 선택</label>
+        <header class="pane-heading"><h2 id="transfer-title">계량증명서 등록</h2></header>
+        <label class="photo-picker" for="photo">사진 첨부하고 등록</label>
         <input id="photo" type="file" accept=".jpg,.jpeg,.png">
         <table id="attachment-list" hidden>
           <thead><tr><th scope="col">선택한 파일</th><th scope="col">크기 (KB)</th></tr></thead>
@@ -187,57 +190,25 @@
     </details>
     <p id="evidence" hidden></p>
     <p id="status" role="status">사진은 이 PC의 로컬 AI에서 읽습니다.</p>
-    <details id="text-help" hidden>
-      <summary>사진에서 복사한 텍스트로 입력</summary>
-      <p>아이폰 사진 앱에서 증명서를 열고 라이브 텍스트로 계량표의 글자를 복사한 뒤 아래에 붙여넣으세요.</p>
-      <label for="receipt-text">계량증명서 텍스트</label>
-      <textarea id="receipt-text" rows="5"></textarea>
-      <button type="button" id="apply-text">텍스트에서 값 채우기</button>
-    </details>
+    <p id="weight-status" class="hint" role="status" hidden></p>
+    <button id="confirm-weight" type="button" hidden></button>
       </div>
-      <div class="measurement-panel">
-        <header class="pane-heading"><h2 id="transfer-title">계량정보</h2><p>공인계량시설 계량정보</p></header>
-        <div class="measurement-fields">
-      <div class="transfer-row">
-        <label for="date">계량일시</label>
-        <div class="measure-time">
-          <input id="date" type="date" aria-label="계량 날짜">
-          <input id="time" type="time" aria-label="총중량 계량 시각">
-        </div>
-      </div>
-      <div class="transfer-row">
-        <label for="received">인수일자</label>
-        <div><input id="received" type="date" aria-describedby="received-hint">
-          <p id="received-hint" class="hint">기본값은 계량 날짜입니다.</p></div>
-      </div>
-      <div class="transfer-row">
-        <label for="vehicle">차량번호</label>
-        <input id="vehicle" type="text">
-      </div>
-      <div class="transfer-row">
-        <label for="gross">총중량 (kg)</label>
-        <div><input id="gross" type="text" inputmode="numeric" aria-describedby="weight-status">
-          <p id="weight-status" class="hint" role="status" hidden></p>
-          <button id="confirm-weight" type="button" hidden></button></div>
-      </div>
-      <div class="transfer-row">
-        <label for="manifest-number">인계서번호</label>
-        <div><input id="manifest-number" type="text" readonly placeholder="등록 시 조회" aria-describedby="manifest-hint">
-          <p id="manifest-hint" class="hint">자동 등록 중 인계서번호를 확인합니다.</p></div>
-      </div>
-        </div>
+      <div hidden>
+        <input id="date" type="date"><input id="time" type="time">
+        <input id="received" type="date"><input id="vehicle" type="text">
+        <input id="gross" type="text"><input id="manifest-number" type="text">
       </div>
       <div class="command-panel">
       <div class="transfer-actions">
         <button id="retry" class="secondary" type="button" hidden>사진 다시 읽기</button>
-        <button type="button" id="register">올바로 자동 등록</button>
       </div>
       <p id="registration-status" role="status"></p>
+      <section id="saved-record" hidden aria-labelledby="saved-title"><h2 id="saved-title">방금 등록한 내역</h2><dl id="saved-fields"></dl></section>
       </div>
     </div>
   </section>
   <section class="lookup-menu" aria-label="조회 메뉴">
-  <details class="lookup-panel">
+  <details class="lookup-panel" id="history-panel">
     <summary>등록 내역</summary>
     <form id="lookup-form">
       <div class="fields lookup-fields">
@@ -266,58 +237,6 @@
   </section>
 </main>
 <script>
-function parseReceipt(raw) {
-  const input = raw.replaceAll("ㅣ", "|").normalize("NFKC").replace(/\r/g, "");
-  const result = {};
-  const dated = input.match(/(?<!\d)(20\d{2})\s*(?:년|[./-]|\s)\s*(\d{1,2})\s*(?:월|[./-]|\s)\s*(\d{1,2})\s*일?(?!\d)/) || input.match(/(?<!\d)(20\d{2})[ \t]*년[ \t]*(\d{1,2})[ \t]*@[ \t]*(\d{1,2})[ \t]*일(?!\d)/);
-  if (dated) {
-    const [, year, month, day] = dated;
-    const date = [year, month.padStart(2, "0"), day.padStart(2, "0")].join("-");
-    const value = new Date(date);
-    if (!isNaN(value.getTime()) && value.toISOString().slice(0, 10) === date) result.date = date;
-  }
-  const plate = input.match(/[차자]\s*량\s*번\s*호[\s:|ㅣ]*((?:(?:[가-힣][ \t]*){2,3})?(?:\d{1,3}[ \t]*[가-힣][ \t]*)?\d{4})(?!\d)/);
-  if (plate) {
-    result.vehicle = plate[1].replace(/\s/g, "");
-  } else {
-    const candidates = [...input.matchAll(/\|[ \t]*(\d{4})(?=[ \t]*(?:운전자|[가-힣]{1,5}[ \t]*\||\|))/g)];
-    if (candidates.length === 1) result.vehicle = candidates[0][1];
-  }
-
-  const timed = /(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[ \t\n|ㅣ]*(\d{1,3}(?:[,. ]\d{3})+|\d{3,})(?!\d)(?:[ \t]*(k[gadq]|킬로그램))?/gi;
-  const all = [...input.matchAll(timed)];
-  const kg = match => match[3].replace(/[,. ]/g, "");
-  const preceding = match => input.slice(Math.max(0, match.index - 40), match.index);
-  const labeled = match => /총[ \t]*중[ \t]*량[\s:|ㅣ]*$/.test(preceding(match));
-  const plausible = match => Number(kg(match)) > 0;
-  let gross = all.find(match => labeled(match) && plausible(match));
-  const first = all.find(match => /1[ \t]*차[ \t]*중[ \t]*량[\s:|ㅣ]*$/.test(preceding(match)));
-  const second = all.find(match => /2[ \t]*차[ \t]*중[ \t]*량[\s:|ㅣ]*$/.test(preceding(match)));
-  if (!gross && first && second && plausible(first) && plausible(second) && kg(first) !== kg(second)) {
-    gross = Number(kg(first)) > Number(kg(second)) ? first : second;
-  }
-  if (!gross && all.length === 2 && Number(kg(all[0])) > Number(kg(all[1])) && plausible(all[1])
-      && all.some(match => match[4])) {
-    gross = all[0];
-  }
-  if (!gross && result.date && all.length === 2 && all.every(match => match[4])) {
-    const net = input.match(/(?:실[ \t]*중[ \t]*량|(?:출고|입고)[\s|]*)(?:[ \t|]*(?:출고|입고))?[\s|]*(\d{1,3}(?:[,. ]\d{3})+|\d{3,})[ \t]*k[gadq]/i);
-    const difference = Number(kg(all[1])) - Number(kg(all[0]));
-    if (difference > 0 && net && difference === Number(net[1].replace(/[,. ]/g, ""))) {
-      gross = all[1];
-    }
-  }
-  if (!result.vehicle && result.date && gross) {
-    const plates = [...new Set(input.match(/(?<![가-힣0-9])[가-힣]{2,3}\d{1,3}[가-힣]\d{4}(?!\d)/g) || [])];
-    if (plates.length === 1) result.vehicle = plates[0];
-  }
-  if (gross) {
-    result.gross = kg(gross);
-    result.time = gross[1].padStart(2, "0") + ":" + gross[2];
-  }
-  return result;
-}
-
 const el = id => document.getElementById(id);
 const keys = ["date","time","vehicle","gross"];
 const status = message => { el("status").textContent = message; };
@@ -327,15 +246,7 @@ function syncReceivedDate() {
 }
 el("date").addEventListener("input", syncReceivedDate);
 
-el("apply-text").addEventListener("click", () => {
-  const previousDate = el("date").value;
-  const parsed = parseReceipt(el("receipt-text").value);
-  const recognized = keys.filter(key => parsed[key]);
-  for (const key of recognized) if (!el(key).value) el(key).value = parsed[key];
-  if (el("date").value !== previousDate) syncReceivedDate();
-  status(recognized.length ? "텍스트에서 " + recognized.length + "개 항목을 찾았습니다. 사진과 대조하세요." :
-    "텍스트에서 입력값을 찾지 못했습니다. 사진을 보고 직접 입력하세요.");
-});
+
 let previewUrl;
 const retry = el("retry");
 
@@ -518,26 +429,29 @@ function showWeightStatus(message) {
   display.hidden = !message;
 }
 
+const protectedPhotos = new WeakSet();
+let registeringPhoto = false;
+
 function showWeightCandidate(candidate, file) {
   const action = el("confirm-weight");
-  if (!candidate || !/^\d{1,8}$/.test(candidate.gross) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) return;
+  if (!el("date").value || !el("received").value || !el("vehicle").value || !candidate || !/^\d{1,8}$/.test(candidate.gross) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) return;
   const formatted = Number(candidate.gross).toLocaleString("ko-KR");
-  action.textContent = formatted + " kg · " + candidate.time + " 원본과 일치하면 입력";
+  action.textContent = formatted + " kg · " + candidate.time + " 원본과 일치하면 등록";
   action.hidden = false;
-  action.onclick = () => {
+  action.onclick = async () => {
     if (el("photo").files[0] !== file || el("gross").value || el("time").value) return;
     el("gross").value = candidate.gross;
     el("time").value = candidate.time;
     el("manifest-number").value = "";
     action.hidden = true;
     showWeightStatus("원본에서 확인한 총중량과 시각을 입력했습니다.");
-    status("계량정보를 확인한 뒤 자동 등록을 누르세요.");
+    await registerPhoto();
   };
 }
 
 async function readSelectedPhoto() {
   const file = el("photo").files[0];
-  if (!file) return;
+  if (!file || protectedPhotos.has(file) || registeringPhoto) return;
   if (!/\.(jpe?g|png)$/i.test(file.name) || !file.size || file.size > 12 * 1024 * 1024) {
     status("12MB 이하의 JPG 또는 PNG 사진을 선택하세요.");
     return;
@@ -669,23 +583,26 @@ async function readSelectedPhoto() {
         // Keep any fields read from the original photo.
       }
     }
-    showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 읽었습니다. 원본과 대조하세요." :
+    showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
     if (!result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
-    status(count === keys.length ? "네 항목을 읽었습니다. 원본과 대조하세요." :
-      count ? count + "개 항목을 읽었습니다. 비어 있는 칸은 원본을 확인해 채워주세요." :
-      "읽은 항목이 없습니다. 사진을 다시 읽거나 아래에서 직접 입력하세요.");
+    if (!result.weightConflict && keys.every(key => result.fields[key]) && el("received").value) {
+      status("사진 판독을 마쳤습니다. 올바로에 등록합니다.");
+      await registerPhoto();
+    } else {
+      status(count ? "일부 정보를 확인하지 못했습니다. 사진을 다시 읽거나 선명한 전표 사진을 첨부해 주세요." :
+        "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
+    }
   } catch {
     showWeightStatus("사진 인식이 중단됐습니다. 다시 읽거나 원본을 확인해 입력하세요.");
     status("PC 서버의 응답을 받지 못했습니다. 연결 상태를 확인한 뒤 다시 읽으세요.");
   } finally {
     clearTimeout(timeout);
     el("photo").disabled = false;
-    retry.disabled = false;
-    el("text-help").hidden = false;
+    retry.disabled = protectedPhotos.has(file);
   }
 }
 
@@ -701,14 +618,13 @@ el("photo").addEventListener("change", () => {
   el("attachment-size").textContent = attachment ? Math.ceil(attachment.size / 1024) : "";
   el("manifest-number").value = "";
   el("registration-status").textContent = "";
+  el("saved-record").hidden = true;
   showWeightStatus("");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const file = el("photo").files[0];
   const image = el("preview");
   const evidence = el("evidence");
   evidence.hidden = true;
-  el("text-help").hidden = true;
-  el("receipt-text").value = "";
   for (const key of [...keys, "received"]) el(key).value = "";
   image.hidden = !file;
   retry.hidden = !file;
@@ -822,18 +738,20 @@ async function submitLogin(resume) {
   }
 }
 
-el("register").addEventListener("click", async () => {
-  const control = el("register");
+async function registerPhoto() {
   const display = el("registration-status");
   const file = el("photo").files[0];
   const fields = Object.fromEntries([...keys, "received"].map(id => [id, el(id).value.trim()]));
   fields.gross = fields.gross.replaceAll(",", "");
-  if (!file || !file.size || file.size > 12 * 1024 * 1024 ||
+  if (registeringPhoto || !file || protectedPhotos.has(file)) return;
+  if (!file.size || file.size > 12 * 1024 * 1024 ||
       Object.values(fields).some(value => !value)) {
-    display.textContent = "사진과 다섯 입력값을 확인하세요.";
+    display.textContent = "계량 날짜나 차량번호 등 필수값을 확인하지 못해 등록을 멈췄습니다.";
     return;
   }
-  control.disabled = true;
+  registeringPhoto = true;
+  el("photo").disabled = true;
+  retry.disabled = true;
   el("manifest-number").value = "";
   display.textContent = "PC에 등록을 요청하고 있습니다.";
   let sent = false;
@@ -858,20 +776,55 @@ el("register").addEventListener("click", async () => {
       const sameForm = el("photo").files[0] === file && Object.keys(fields).every(id =>
         el(id).value.trim().replaceAll(",", "") === fields[id]);
       if (sameForm && typeof result.manifest_number === "string") el("manifest-number").value = result.manifest_number;
-      if (!["queued", "running"].includes(result.status)) return;
+      if (result.status === "saved") {
+        protectedPhotos.add(file);
+        showSavedRecord(fields, result.manifest_number);
+        return;
+      }
+      if (!["queued", "running"].includes(result.status)) {
+        if (result.status !== "stopped") protectedPhotos.add(file);
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve, 1500));
       reply = await fetch("./api/registration/" + encodeURIComponent(identifier), {headers, cache:"no-store"});
       if (!reply.ok) throw new Error();
       result = await reply.json();
     }
+    protectedPhotos.add(file);
     display.textContent = "확인 시간이 초과됐습니다. 재요청 전에 PC의 올바로 목록을 확인하세요.";
   } catch {
+    if (sent) protectedPhotos.add(file);
     display.textContent = sent ? "등록 결과를 받지 못했습니다. 재요청 전에 PC의 올바로 목록을 확인하세요." :
       "사진 파일을 읽지 못했습니다.";
   } finally {
-    control.disabled = false;
+    registeringPhoto = false;
+    el("photo").disabled = false;
+    retry.disabled = protectedPhotos.has(file);
   }
-});
+}
+
+function showSavedRecord(fields, manifestNumber) {
+  const list = el("saved-fields");
+  list.replaceChildren();
+  for (const [label, value] of [
+    ["계량일시", fields.date + " " + fields.time],
+    ["인수일자", fields.received],
+    ["차량번호", fields.vehicle],
+    ["총중량", Number(fields.gross).toLocaleString("ko-KR") + " kg"],
+    ["인계서번호", manifestNumber]
+  ]) {
+    if (!value) continue;
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    term.textContent = label;
+    detail.textContent = value;
+    list.append(term, detail);
+  }
+  el("saved-record").hidden = false;
+  el("history-panel").open = true;
+  el("lookup-date").value = fields.date;
+  lookupRegistration({date:fields.date});
+}
 
 el("lookup-form").addEventListener("submit", event => {
   event.preventDefault();
