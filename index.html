@@ -124,7 +124,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.9</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.10</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -196,7 +196,8 @@
       <div class="transfer-row">
         <label for="gross">총중량 (kg)</label>
         <div><input id="gross" type="text" inputmode="numeric" aria-describedby="weight-status">
-          <p id="weight-status" class="hint" role="status" hidden></p></div>
+          <p id="weight-status" class="hint" role="status" hidden></p>
+          <button id="confirm-weight" type="button" hidden></button></div>
       </div>
       <div class="transfer-row">
         <label for="manifest-number">인계서번호</label>
@@ -494,6 +495,23 @@ function showWeightStatus(message) {
   display.hidden = !message;
 }
 
+function showWeightCandidate(candidate, file) {
+  const action = el("confirm-weight");
+  if (!candidate || !/^\d{1,8}$/.test(candidate.gross) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) return;
+  const formatted = Number(candidate.gross).toLocaleString("ko-KR");
+  action.textContent = formatted + " kg · " + candidate.time + " 원본과 일치하면 입력";
+  action.hidden = false;
+  action.onclick = () => {
+    if (el("photo").files[0] !== file || el("gross").value || el("time").value) return;
+    el("gross").value = candidate.gross;
+    el("time").value = candidate.time;
+    el("manifest-number").value = "";
+    action.hidden = true;
+    showWeightStatus("원본에서 확인한 총중량과 시각을 입력했습니다.");
+    status("계량정보를 확인한 뒤 자동 등록을 누르세요.");
+  };
+}
+
 async function readSelectedPhoto() {
   const file = el("photo").files[0];
   if (!file) return;
@@ -504,6 +522,7 @@ async function readSelectedPhoto() {
 
   el("photo").disabled = true;
   retry.disabled = true;
+  el("confirm-weight").hidden = true;
   const evidence = el("evidence");
   evidence.hidden = true;
   el("weight-details").hidden = true;
@@ -593,11 +612,12 @@ async function readSelectedPhoto() {
         clearTimeout(ocrTimer);
       }
     }
+    let candidate = result.weightCandidate;
     if (!result.weightConflict && (!result.fields.gross || !result.fields.time)) {
       showWeightStatus("확대한 중량표에서 총중량과 시각을 읽는 중입니다.");
       status("총중량과 시각이 빠져 중량표를 확대해 다시 읽는 중입니다.");
       try {
-        const crop = await cropWeights(file);
+        const crop = await cropWeights(file, [0.08, 0.25, 0.84, 0.66]);
         if (crop) {
           const retryReply = await fetch("./api/read-weights", {
             method:"POST", headers:{"Content-Type":"application/octet-stream"},
@@ -612,6 +632,13 @@ async function readSelectedPhoto() {
             }
             result.note = "확대한 중량표에서 확인 · " + retryResult.note;
           } else {
+            const nextCandidate = retryReply.ok ? retryResult.weightCandidate : null;
+            if (candidate && nextCandidate &&
+                (candidate.gross !== nextCandidate.gross || candidate.time !== nextCandidate.time)) {
+              candidate = null;
+            } else if (nextCandidate) {
+              candidate = nextCandidate;
+            }
             result.note = retryResult.note || retryResult.error || result.note;
           }
         }
@@ -621,6 +648,7 @@ async function readSelectedPhoto() {
     }
     showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 읽었습니다. 원본과 대조하세요." :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
+    if (!result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
@@ -643,6 +671,7 @@ for (const key of [...keys, "received"]) {
 }
 
 el("photo").addEventListener("change", () => {
+  el("confirm-weight").hidden = true;
   const attachment = el("photo").files[0];
   el("attachment-list").hidden = !attachment;
   el("attachment-name").textContent = attachment?.name || "";
