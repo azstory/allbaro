@@ -124,7 +124,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.7</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.8</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -315,14 +315,14 @@ el("apply-text").addEventListener("click", () => {
 let previewUrl;
 const retry = el("retry");
 
-async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = false) {
+async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = false, focused = false) {
   const image = el("preview");
   if (!image.src || el("photo").files[0] !== photo) return null;
   await image.decode();
   const width = image.naturalWidth;
   const height = image.naturalHeight;
   const crop = region.map((fraction, index) => fraction * (index % 2 ? height : width));
-  const scale = Math.min(2, 1850 / Math.max(crop[2], crop[3]));
+  const scale = Math.min(focused ? 1 : 2, 1850 / Math.max(crop[2], crop[3]));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(crop[2] * scale));
   canvas.height = Math.max(1, Math.round(crop[3] * scale));
@@ -332,10 +332,18 @@ async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = f
   context.drawImage(image, ...crop, 0, 0, canvas.width, canvas.height);
   if (enhance) {
     const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+    let low = 255, high = 0;
+    if (focused) {
+      for (let i = 0; i < frame.data.length; i += 4) {
+        const luminance = frame.data[i] * .299 + frame.data[i + 1] * .587 + frame.data[i + 2] * .114;
+        low = Math.min(low, luminance);
+        high = Math.max(high, luminance);
+      }
+    }
     for (let index = 0; index < frame.data.length; index += 4) {
       const luminance = frame.data[index] * 0.299 + frame.data[index + 1] * 0.587 +
         frame.data[index + 2] * 0.114;
-      const adjusted = (luminance - 128) * 1.3 + 128;
+      const adjusted = focused && high > low ? (luminance - low) * 255 / (high - low) : (luminance - 128) * 1.3 + 128;
       frame.data[index] = frame.data[index + 1] = frame.data[index + 2] = adjusted;
     }
     context.putImageData(frame, 0, 0);
@@ -345,18 +353,18 @@ async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = f
 
 
 function weightFromZeroSuffix(raw) {
-  const amount = String.raw`(\d{1,3}(?:[ \t]*,[ \t]*\d{3})+|\d{3,8})`;
-  const time = String.raw`\b([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[ \t|]+`;
-  const suffix = String.raw`[ \t|]+[0O][ \t|]*$`;
+  const amount = String.raw`(\d{1,3}(?:[ \t]*[,.][ \t]*\d{3})+|\d{3,8})`;
+  const time = String.raw`(?<!\d)([01O]?\d|2[0-3])[ \t]*[:.-][ \t]*([0-5]\d)[ \t|]+`;
+  const suffix = String.raw`[ \t|]+[0O](?:[ \t|]+[^\d\r\n]{0,12})?$`;
   const timed = new RegExp(time + amount + suffix, "i");
   const net = new RegExp(String.raw`^.*?(?<![\d,])` + amount + suffix, "i");
-  const kg = value => Number(value.replace(/[,\s]/g, ""));
+  const kg = value => Number(value.replace(/[,\.\s]/g, ""));
   const rows = raw.split(/\r?\n/);
   const weighings = [];
   const netWeights = new Set();
   for (const line of rows) {
     const match = timed.exec(line);
-    if (match) weighings.push({time:match[1].padStart(2,"0") + ":" + match[2], value:kg(match[3])});
+    if (match) weighings.push({time:match[1].replace(/o/i,"0").padStart(2,"0") + ":" + match[2], value:kg(match[3])});
     else {
       const value = net.exec(line);
       if (value) netWeights.add(kg(value[1]));
@@ -447,13 +455,14 @@ async function numericOCR(photo, signal, report) {
     const checked = new Map();
     const passes = [
       {mode:"11", region:[0, 0, 1, 1]},
+      {mode:"6", region:[0.19, 0.60, 0.55, 0.24], focused:true},
       {mode:"11", region:[0.10, 0.25, 0.88, 0.53]},
       {mode:"11", region:[0.05, 0.40, 0.89, 0.39]},
       {mode:"6"}
     ];
-    for (const {mode, region} of passes) {
+    for (const {mode, region, focused} of passes) {
       if (signal.aborted) return null;
-      const source = region ? await cropWeights(photo, region, true) : photo;
+      const source = region ? await cropWeights(photo, region, true, focused) : photo;
       if (!source) continue;
       await worker.setParameters({tessedit_pageseg_mode:mode});
       const {data} = await worker.recognize(source, {}, {text:true, blocks:true});
