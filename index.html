@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.14</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.15</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -876,10 +876,12 @@ async function lookupRegistration(inputs) {
       return;
     }
     const id = result.id;
-    for (let attempt = 0; attempt < (inputs.pending ? 1200 : 40); attempt++) {
+    const deadline = Date.now() + (inputs.pending ? 30 * 60 : 60) * 1000;
+    let shownDays = 0;
+    while (Date.now() < deadline) {
       status.textContent = result.message;
-      if (result.status === "pending_listed") {
-        for (const day of result.days) {
+      if (inputs.pending && Array.isArray(result.days)) {
+        for (const day of result.days.slice(shownDays)) {
           const heading = document.createElement("h3");
           heading.textContent = day.date;
           pendingResults.append(heading);
@@ -897,7 +899,7 @@ async function lookupRegistration(inputs) {
             pendingResults.append(list);
           }
         }
-        return;
+        shownDays = result.days.length;
       }
       if (result.status === "listed") {
         const rows = el("lookup-rows");
@@ -935,7 +937,7 @@ async function lookupRegistration(inputs) {
         return;
       }
       if (!["queued", "running"].includes(result.status)) return;
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      await new Promise(resolve => setTimeout(resolve, inputs.pending ? 1000 : 400));
       response = await fetch("./api/registration/" + encodeURIComponent(id), {cache:"no-store", redirect:"error"});
       if (!response.ok) throw new Error();
       result = await response.json();
