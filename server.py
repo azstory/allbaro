@@ -473,17 +473,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             inputs = json.loads(self.rfile.read(int(size)))
-            date = inputs["date"].strip()
-            if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
-                raise ValueError("계량 날짜를 입력하세요.")
-            selected = datetime.date.fromisoformat(date)
-            fields = {"date": date}
-            if inputs.get("pending") is True:
+            pending = inputs.get("pending") is True
+            days = inputs.get("days")
+            if days is not None or pending:
                 today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
-                if selected >= today:
-                    raise ValueError("마지막 등록 완료일은 오늘보다 앞선 날짜를 선택하세요.")
-                fields = {"date": (selected + datetime.timedelta(days=1)).isoformat(),
-                          "end": today.isoformat(), "pending": True}
+            if days is not None:
+                if type(days) is not int or days not in (7, 30):
+                    raise ValueError("최근 7일 또는 최근 30일을 선택하세요.")
+                first = today - datetime.timedelta(days=days - 1)
+                fields = {"date": first.isoformat(), "end": today.isoformat(), "pending": pending}
+            else:
+                date = inputs["date"].strip()
+                if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", date):
+                    raise ValueError("계량 날짜를 입력하세요.")
+                selected = datetime.date.fromisoformat(date)
+                fields = {"date": date}
+                if pending:
+                    if selected >= today:
+                        raise ValueError("마지막 등록 완료일은 오늘보다 앞선 날짜를 선택하세요.")
+                    fields = {"date": (selected + datetime.timedelta(days=1)).isoformat(),
+                              "end": today.isoformat(), "pending": True}
             state = registry.enqueue_lookup(fields)
         except (ValueError, TypeError, KeyError, AttributeError):
             self.respond(400, {"error": "조회 날짜와 올바로 로그인 상태를 확인하세요."})
