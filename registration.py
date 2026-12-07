@@ -765,9 +765,11 @@ def lookup_registered_records(context, fields, state):
                     positions.get(label).add(Math.round(midpoint(cell)));
                 }
             }
-            return rows.map(row => {
+            const measuredAt = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?$/;
+            return rows.flatMap(row => {
                 const fields = cells(row);
                 const values = fields.map(cellText);
+                if (!values.some(value => measuredAt.test(value))) return [];
                 const positions = grids.get(gridFor(row));
                 const details = {};
                 const manifests = [];
@@ -782,7 +784,7 @@ def lookup_registered_records(context, fields, state):
                     else if (field) details[label] = cellText(field);
                     }
                 }
-                return {values, details, manifests};
+                return [{values, details, manifests}];
             });
         }""")
         result = []
@@ -862,10 +864,11 @@ def lookup_pending_records(context, fields, state):
     registered = state.pop("records")
     first = datetime.date.fromisoformat(fields["date"])
     last = datetime.date.fromisoformat(fields["end"])
-    days = []
-    for offset in range((last - first).days + 1):
+    total = (last - first).days + 1
+    state["days"] = []
+    for offset in range(total):
         date = (first + datetime.timedelta(days=offset)).isoformat()
-        state["message"] = f"{date} 차량번호를 확인하고 있습니다."
+        state["message"] = f"{date} 차량번호를 확인하고 있습니다. ({offset + 1}/{total}일)"
         day = {"date": date, "vehicles": []}
         page = None
         try:
@@ -897,8 +900,7 @@ def lookup_pending_records(context, fields, state):
         finally:
             if page is not None and not page.is_closed():
                 page.close()
-        days.append(day)
-    state["days"] = days
+        state["days"] = [*state["days"], day]
 
 
 class Registration:
