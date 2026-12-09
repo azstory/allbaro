@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.19</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.20</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -507,32 +507,45 @@ async function readSelectedPhoto() {
       status(result.error || "로컬 AI에서 사진을 읽지 못했습니다.");
       return;
     }
-    const previousDate = el("date").value;
-    for (const key of keys) if (result.fields[key]) el(key).value = result.fields[key];
-    if (result.fields.date && (el("date").value !== previousDate || !el("received").value)) syncReceivedDate();
-    if (!el("date").value || !el("vehicle").value) {
+    for (const key of keys) el(key).value = result.fields[key] || "";
+    syncReceivedDate();
+    const headerKeys = ["date", "vehicle"];
+    const needsHeaderCheck = !result.fields.gross || !result.fields.time ||
+      headerKeys.some(key => !el(key).value);
+    let headerConfirmed = !needsHeaderCheck;
+    if (needsHeaderCheck) {
       status("전표 윗부분을 확대해 계량 날짜와 차량번호를 다시 읽고 있습니다.");
-      try {
-        const header = await cropWeights(file, [0, 0, 1, 0.47]);
-        if (header) {
-          const response = await fetch("./api/read", {
+      const matches = (left, right) => headerKeys.every(key => left[key] && left[key] === right[key]);
+      let previous = Object.fromEntries(headerKeys.map(key => [key, el(key).value]));
+      let suggestion = null;
+      for (const region of [[0, 0, 1, 0.47], [0.08, 0.08, 0.84, 0.43]]) {
+        try {
+          const crop = await cropWeights(file, region);
+          if (!crop) continue;
+          const reply = await fetch("./api/read", {
             method:"POST",
             headers:{"Content-Type":"application/octet-stream", "X-Allbaro-Scan-Mode":"header"},
-            body:header, signal:controller.signal
+            body:crop, signal:controller.signal
           });
-          if (response.ok) {
-            const {fields} = await response.json();
-            for (const key of ["date", "vehicle"]) {
-              if (!el(key).value && fields?.[key]) {
-                el(key).value = fields[key];
-                if (el(key).value) result.fields[key] = el(key).value;
-                if (key === "date" && el(key).value && !el("received").value) syncReceivedDate();
-              }
-            }
+          if (!reply.ok) continue;
+          const {fields} = await reply.json();
+          if (!fields || !headerKeys.every(key => fields[key])) continue;
+          suggestion = fields;
+          if (matches(fields, previous)) {
+            headerConfirmed = true;
+            break;
           }
+          previous = fields;
+        } catch {
+          if (controller.signal.aborted) break;
         }
-      } catch {
-        // Keep the values read from the full image.
+      }
+      if (suggestion) {
+        for (const key of headerKeys) {
+          el(key).value = suggestion[key];
+          result.fields[key] = el(key).value;
+        }
+        syncReceivedDate();
       }
     }
     if (!result.fields.gross || !result.fields.time) {
@@ -611,16 +624,16 @@ async function readSelectedPhoto() {
     }
     showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
-    if (!result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
+    if (headerConfirmed && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
-    if (!result.weightConflict && keys.every(key => result.fields[key]) && el("received").value) {
+    if (headerConfirmed && !result.weightConflict && keys.every(key => result.fields[key]) && el("received").value) {
       status("사진 판독을 마쳤습니다. 올바로에 등록합니다.");
       await registerPhoto();
     } else {
       el("registration-review").hidden = false;
-      status(count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
+      status(!headerConfirmed ? "계량 날짜와 차량번호를 확인해 주세요. 확인 전에는 올바로에 등록하지 않습니다." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
   } catch {
