@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.16</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.17</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -331,7 +331,11 @@ function weightFromOCR(scans) {
   const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + "(?:" + unit + String.raw`|[ \t]+a(?=[ \t]*(?:[|\r\n]|$)))`, "gi");
   const kg = value => Number(value.replace(/[,. ]/g, ""));
   for (const scan of scans) {
-    const raw = scan.normalize("NFKC");
+    const raw = scan.normalize("NFKC")
+      .replace(/(?<![0-9O])([0-9O]{1,2})[ \t]*시[ \t]*([0-9O]{1,2})[ \t]*분/gi,
+        (_, hour, minute) => hour.replace(/o/gi, "0").padStart(2, "0") + ":" + minute.replace(/o/gi, "0").padStart(2, "0"))
+      .replace(/(?<![0-9O])([0-9O]{1,2})([ \t]*[:.][ \t]*)([0-9O]{2})(?![0-9O])/gi,
+        (_, hour, separator, minute) => hour.replace(/o/gi, "0") + separator + minute.replace(/o/gi, "0"));
     const pairs = [...raw.matchAll(pair)];
     for (const match of pairs) {
       const value = kg(match[3]);
@@ -603,7 +607,7 @@ async function readSelectedPhoto() {
       status("사진 판독을 마쳤습니다. 올바로에 등록합니다.");
       await registerPhoto();
     } else {
-      status(count ? "일부 정보를 확인하지 못했습니다. 사진을 다시 읽거나 선명한 전표 사진을 첨부해 주세요." :
+      status(count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
   } catch {
