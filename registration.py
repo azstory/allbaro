@@ -94,7 +94,7 @@ def select_option(select, matches, label):
     return text
 
 
-def read_manifest_records(page, state):
+def read_manifest_records(page, state, reselect_vehicle=None):
     state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
@@ -110,7 +110,24 @@ def read_manifest_records(page, state):
         state["step"] = "인계서번호 옆 조회 버튼 누르기"
         button(manifest, "조회").click(no_wait_after=True)
         state["step"] = "인계서 조회창 표시 확인"
-        titles = wait_for_portal_items(visible_titles, timeout=10)
+        vehicle_notice = page.get_by_text(
+            re.compile(r"^\s*차량번호를\s*선택해\s*주세요\.?\s*$"))
+        for attempt in range(2 if reselect_vehicle else 1):
+            def lookup_response():
+                return visible_titles() or [item for item in vehicle_notice.all() if item.is_visible()]
+
+            opened = wait_for_portal_items(lookup_response, timeout=10)
+            titles = visible_titles()
+            if titles or not opened:
+                break
+            if len(opened) != 1 or not reselect_vehicle or attempt:
+                raise ValueError("올바로가 차량번호 선택을 받아들이지 않았습니다. 대체전송 입력창에서 차량번호를 확인하세요.")
+            panel = opened[0].locator(
+                "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
+            button(panel, "확인").click()
+            opened[0].wait_for(state="hidden", timeout=5000)
+            reselect_vehicle()
+            button(manifest, "조회").click(no_wait_after=True)
     if len(titles) != 1:
         raise ValueError(f"화면에 열린 인계서번호 조회창을 하나로 확인하지 못했습니다. 열린 조회창: {len(titles)}개.")
     title = titles[0]
@@ -232,8 +249,8 @@ def read_manifest_records(page, state):
     return rows, title, records
 
 
-def choose_manifest(page, fields, vehicle, state):
-    rows, title, records = read_manifest_records(page, state)
+def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
+    rows, title, records = read_manifest_records(page, state, reselect_vehicle)
     matches = matching_rows(records, fields["received"], vehicle)
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
@@ -597,11 +614,17 @@ def submit(context, fields, image, state):
     if len(matches) != 1:
         raise ValueError(f"계량일 {fields['date']}, 인수일 {fields['received']} 입력을 확인했습니다. "
                          f"차량번호 {vehicle}와 일치하는 목록 항목이 {len(matches)}개라 등록을 멈췄습니다.")
-    chosen = select_option(vehicle_list, lambda code, name: name == matches[0], "차량번호")
+    def select_vehicle():
+        verify_dates()
+        return select_option(vehicle_list, lambda code, name: name == matches[0], "차량번호")
+
+    chosen = select_vehicle()
     state["step"] = "총중량 입력"
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
     state["step"] = "인계서 조회 및 선택"
-    state["manifest_number"] = choose_manifest(page, fields, plate(chosen), state)
+    if vehicle_list.locator("option:checked").text_content().strip() != chosen:
+        select_vehicle()
+    state["manifest_number"] = choose_manifest(page, fields, plate(chosen), state, select_vehicle)
     state["step"] = "계량증명서 첨부"
     png = image.startswith(b"\x89PNG")
     filename = "allbaro-" + state["id"][:12] + (".png" if png else ".jpg")
@@ -615,6 +638,8 @@ def submit(context, fields, image, state):
         choice.value.set_files(payload)
     page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
     verify_dates()
+    if vehicle_list.locator("option:checked").text_content().strip() != chosen:
+        raise ValueError("저장 직전 차량번호 선택이 풀려 등록을 멈췄습니다.")
     state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
