@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.17</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.18</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -331,7 +331,11 @@ function weightFromOCR(scans) {
   const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + "(?:" + unit + String.raw`|[ \t]+a(?=[ \t]*(?:[|\r\n]|$)))`, "gi");
   const kg = value => Number(value.replace(/[,. ]/g, ""));
   for (const scan of scans) {
+    const misreadTime = new RegExp(
+      String.raw`(?<![\dA-Z])([01][0-9]|2[0-3])[ \t]*A[IL][ \t]*([0-5][0-9])[ \t]*[%2](?=[ \t|]+` +
+      amount + unit + ")", "gi");
     const raw = scan.normalize("NFKC")
+      .replace(misreadTime, "$1:$2")
       .replace(/(?<![0-9O])([0-9O]{1,2})[ \t]*시[ \t]*([0-9O]{1,2})[ \t]*분/gi,
         (_, hour, minute) => hour.replace(/o/gi, "0").padStart(2, "0") + ":" + minute.replace(/o/gi, "0").padStart(2, "0"))
       .replace(/(?<![0-9O])([0-9O]{1,2})([ \t]*[:.][ \t]*)([0-9O]{2})(?![0-9O])/gi,
