@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.18</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.19</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -195,11 +195,18 @@
     <p id="weight-status" class="hint" role="status" hidden></p>
     <button id="confirm-weight" type="button" hidden></button>
       </div>
-      <div hidden>
-        <input id="date" type="date"><input id="time" type="time">
-        <input id="received" type="date"><input id="vehicle" type="text">
-        <input id="gross" type="text"><input id="manifest-number" type="text">
-      </div>
+      <section id="registration-review" hidden aria-label="등록 정보 확인">
+        <p>전표와 대조해 잘못 읽힌 값을 고쳐주세요.</p>
+        <div class="fields">
+          <label>계량 날짜 <input id="date" type="date"></label>
+          <label>계량 시각 <input id="time" type="time"></label>
+          <label>인수일자 <input id="received" type="date"></label>
+          <label>차량번호 <input id="vehicle" type="text"></label>
+          <label>총중량 (kg) <input id="gross" type="text" inputmode="numeric"></label>
+        </div>
+        <input id="manifest-number" type="hidden">
+        <button id="register-reviewed" type="button">확인한 정보로 등록</button>
+      </section>
       <div class="command-panel">
       <div class="transfer-actions">
         <button id="retry" class="secondary" type="button" hidden>사진 다시 읽기</button>
@@ -478,6 +485,7 @@ async function readSelectedPhoto() {
   el("photo").disabled = true;
   retry.disabled = true;
   el("confirm-weight").hidden = true;
+  el("registration-review").hidden = true;
   const evidence = el("evidence");
   evidence.hidden = true;
   el("weight-details").hidden = true;
@@ -611,6 +619,7 @@ async function readSelectedPhoto() {
       status("사진 판독을 마쳤습니다. 올바로에 등록합니다.");
       await registerPhoto();
     } else {
+      el("registration-review").hidden = false;
       status(count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
@@ -630,6 +639,7 @@ for (const key of [...keys, "received"]) {
 
 el("photo").addEventListener("change", () => {
   el("confirm-weight").hidden = true;
+  el("registration-review").hidden = true;
   const attachment = el("photo").files[0];
   el("attachment-list").hidden = !attachment;
   el("attachment-name").textContent = attachment?.name || "";
@@ -657,6 +667,7 @@ el("photo").addEventListener("change", () => {
   readSelectedPhoto();
 });
 retry.addEventListener("click", readSelectedPhoto);
+el("register-reviewed").addEventListener("click", registerPhoto);
 
 
 
@@ -768,6 +779,7 @@ async function registerPhoto() {
     return;
   }
   registeringPhoto = true;
+  el("registration-review").hidden = true;
   el("photo").disabled = true;
   retry.disabled = true;
   el("manifest-number").value = "";
@@ -786,6 +798,7 @@ async function registerPhoto() {
     let result = await reply.json();
     if (!reply.ok) {
       display.textContent = result.error || "등록 요청을 받지 못했습니다.";
+      el("registration-review").hidden = false;
       return;
     }
     const identifier = result.id;
@@ -800,7 +813,8 @@ async function registerPhoto() {
         return;
       }
       if (!["queued", "running"].includes(result.status)) {
-        if (result.status !== "stopped") protectedPhotos.add(file);
+        if (result.status === "stopped") el("registration-review").hidden = false;
+        else protectedPhotos.add(file);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
