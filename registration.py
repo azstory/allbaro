@@ -94,7 +94,7 @@ def select_option(select, matches, label):
     return text
 
 
-def read_manifest_records(page, state, reselect_vehicle=None):
+def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=False):
     state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
     number = only(manifest.locator(CONTROL), "인계서번호")
@@ -221,6 +221,13 @@ def read_manifest_records(page, state, reselect_vehicle=None):
     while not records and time.monotonic() < deadline:
         time.sleep(0.2)
         records = rows.evaluate_all(read_grid)
+    if not records and allow_empty:
+        panel = title.locator(
+            "xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
+        empty = panel.get_by_text(re.compile(
+            r"^\s*(조회된 (데이터|자료|내역)가 없습니다|조회 결과가 없습니다|총\s*0\s*건)\.?\s*$"))
+        if any(item.is_visible() for item in empty.all()):
+            return rows, title, []
     if not records:
         grid_info = title.evaluate(r"""element => {
             const normalize = text => (text || '').replace(/\s/g, '');
@@ -918,8 +925,30 @@ def lookup_pending_records(context, fields, state):
             if not current:
                 raise ValueError("차량번호 목록에 표시되는 차량을 확인하지 못했습니다.")
             existing = [entry["vehicle"] for entry in registered if entry["date"] == date]
-            day["vehicles"] = [{"vehicle": value} for value in current
-                               if not any(same_manifest_vehicle(value, saved) for saved in existing)]
+            pending = [value for value in current
+                       if not any(same_manifest_vehicle(value, saved) for saved in existing)]
+            for index, value in enumerate(pending):
+                try:
+                    if index:
+                        if page is not None and not page.is_closed():
+                            page.close()
+                        page = find_form(context, state)
+                        select_weighing_kind(page, state)
+                        set_value(only(row(page, "계량일시").locator(CONTROL), "계량 날짜"), date)
+                        set_value(only(row(page, "인수일자").locator(CONTROL), "인수일자"), date)
+                    received = only(row(page, "인수일자").locator(CONTROL), "인수일자")
+                    vehicle_list = row(page, "차량번호").locator("select")
+                    wait_for_portal_items(lambda: vehicle_list.locator("option").evaluate_all(
+                        "(items, name) => items.filter(item => item.value && !item.disabled && item.text.trim() === name).map(item => item.value)",
+                        value), timeout=5)
+                    select_option(vehicle_list, lambda code, name: plate(name) == plate(value), "차량번호")
+                    _, _, records = read_manifest_records(page, state, allow_empty=True)
+                    if received.input_value() != date:
+                        raise ValueError("올바로 인수일자가 변경되었습니다.")
+                    if matching_rows(records, date, plate(value)):
+                        day["vehicles"].append({"vehicle": value})
+                except Exception:
+                    day["error"] = "일부 차량의 인계서 조회 결과를 확인하지 못했습니다."
         except Exception:
             day["error"] = "올바로 차량번호 목록을 확인하지 못했습니다."
         finally:
