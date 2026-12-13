@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.1</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.2</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -205,6 +205,7 @@
           <label>총중량 (kg) <input id="gross" type="text" inputmode="numeric"></label>
         </div>
         <input id="manifest-number" type="hidden">
+        <input id="net" type="hidden">
         <button id="register-reviewed" type="button">확인한 정보로 등록</button>
       </section>
       <div class="command-panel">
@@ -326,7 +327,7 @@ function weightFromZeroSuffix(raw) {
   const [tare, gross] = weighings.sort((a,b) => a.value - b.value);
   if (tare.value <= 0 || gross.value > 10000000 || gross.value <= tare.value ||
       !netWeights.has(gross.value - tare.value)) return null;
-  return {gross:String(gross.value), time:gross.time};
+  return {gross:String(gross.value), time:gross.time, net:String(gross.value - tare.value)};
 }
 
 function weightFromOCR(scans) {
@@ -371,12 +372,15 @@ function weightFromOCR(scans) {
       untimed.has(gross.value - tare.value)));
   if (!candidates.length) {
     const recovered = scans.map(scan => weightFromZeroSuffix(scan.normalize("NFKC"))).filter(Boolean);
-    if (recovered.length && recovered.every(value => value.gross === recovered[0].gross && value.time === recovered[0].time)) {
+    if (recovered.length && recovered.every(value => value.gross === recovered[0].gross && value.time === recovered[0].time && value.net === recovered[0].net)) {
       return recovered[0];
     }
   }
   if (candidates.length !== 1) return null;
-  return {gross:String(candidates[0].value), time:candidates[0].time};
+  const gross = candidates[0];
+  const nets = new Set([...timed.values()].filter(tare => tare.value < gross.value &&
+    tare.time !== gross.time && untimed.has(gross.value - tare.value)).map(tare => gross.value - tare.value));
+  return {gross:String(gross.value), time:gross.time, ...(nets.size === 1 ? {net:String([...nets][0])} : {})};
 }
 
 function ocrRows(blocks) {
@@ -432,12 +436,12 @@ async function numericOCR(photo, signal, report) {
       report(text, rows);
       const variants = [weightFromOCR([text]), weightFromOCR([rows])].filter(Boolean);
       if (variants.length === 2 &&
-          (variants[0].gross !== variants[1].gross || variants[0].time !== variants[1].time)) {
+          (variants[0].gross !== variants[1].gross || variants[0].time !== variants[1].time || variants[0].net !== variants[1].net)) {
         return {conflict:true};
       }
       const found = variants[0];
       if (!found) continue;
-      const key = found.gross + "/" + found.time;
+      const key = found.gross + "/" + found.time + "/" + (found.net || "");
       checked.set(key, {found, count:(checked.get(key)?.count || 0) + 1});
       if (checked.size > 1) return {conflict:true};
       if (variants.length === 2 || checked.get(key).count === 2) return found;
@@ -486,6 +490,7 @@ async function readSelectedPhoto() {
   retry.disabled = true;
   el("confirm-weight").hidden = true;
   el("registration-review").hidden = true;
+  el("net").value = "";
   const evidence = el("evidence");
   evidence.hidden = true;
   el("weight-details").hidden = true;
@@ -622,6 +627,7 @@ async function readSelectedPhoto() {
         // Keep any fields read from the original photo.
       }
     }
+    el("net").value = result.fields.net || "";
     showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
     if (headerConfirmed && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
@@ -647,7 +653,10 @@ async function readSelectedPhoto() {
 }
 
 for (const key of [...keys, "received"]) {
-  el(key).addEventListener("input", () => { el("manifest-number").value = ""; });
+  el(key).addEventListener("input", () => {
+    el("manifest-number").value = "";
+    if (key === "gross" || key === "time") el("net").value = "";
+  });
 }
 
 el("photo").addEventListener("change", () => {
@@ -785,6 +794,7 @@ async function registerPhoto() {
   const file = el("photo").files[0];
   const fields = Object.fromEntries([...keys, "received"].map(id => [id, el(id).value.trim()]));
   fields.gross = fields.gross.replaceAll(",", "");
+  if (el("net").value) fields.net = el("net").value;
   if (registeringPhoto || !file || protectedPhotos.has(file)) return;
   if (!file.size || file.size > 12 * 1024 * 1024 ||
       Object.values(fields).some(value => !value)) {
