@@ -762,12 +762,21 @@ def lookup_registered_records(context, fields, state):
     if not SITE.match(page.url) or urlsplit(page.url).path != DETAIL_PATH or not signed_in(page):
         raise ValueError("올바로 계근현황상세 화면을 열지 못했습니다. 로그인 상태를 확인하세요.")
 
-    state["step"] = "계량 날짜로 등록 내역 조회"
-    start = only(page.get_by_role("textbox", name="측정날짜", exact=True), "측정날짜")
-    end = only(page.get_by_role("textbox", name="조회 종료일자", exact=True), "조회 종료일자")
-    set_value(start, fields["date"])
+    state["step"] = "등록 내역 화면의 날짜 입력칸 대기"
+    start = page.get_by_role("textbox", name="측정날짜", exact=True).and_(page.locator("input:visible"))
+    end = page.get_by_role("textbox", name="조회 종료일자", exact=True) .and_(page.locator("input:visible"))
+    start.wait_for(state="visible", timeout=12000)
+    end.wait_for(state="visible", timeout=12000)
     end_date = fields.get("end", fields["date"])
+    state["step"] = "등록 내역 조회 날짜 입력"
+    set_value(start, fields["date"])
     set_value(end, end_date)
+    if (start.input_value(), end.input_value()) != (fields["date"], end_date):
+        # Date widgets can adjust the opposite endpoint when a range becomes inverted.
+        set_value(start, fields["date"])
+        set_value(end, end_date)
+    if (start.input_value(), end.input_value()) != (fields["date"], end_date):
+        raise ValueError("올바로 조회 시작일과 종료일이 요청 날짜와 일치하지 않습니다.")
     pattern = re.compile(r"(\d{4}-\d{2}-\d{2})\s+((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)")
     plate_pattern = re.compile(r"(?:[가-힣]{2})?\d{2,3}[가-힣]\d{4}")
 
@@ -855,7 +864,8 @@ def lookup_registered_records(context, fields, state):
             r"^\s*(조회된 (데이터|자료|내역)가 없습니다|조회 결과가 없습니다|총\s*0\s*건)\.?\s*$"))
         for attempt in range(2):
             responses.clear()
-            button(page, "조회").click(no_wait_after=True)
+            state["step"] = "등록 내역 조회 버튼 누르기"
+            button(page, "조회").click(timeout=12000, no_wait_after=True)
             state["step"] = "선택한 날짜의 조회 결과 확인"
             deadline = time.monotonic() + 18
             empty_since = None
