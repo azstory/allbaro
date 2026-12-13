@@ -30,6 +30,11 @@ def validated(raw):
         fields[key] = value
     for key in ("date", "received"):
         datetime.date.fromisoformat(fields[key])
+    if isinstance(raw, dict) and raw.get("net") is not None:
+        net = raw["net"]
+        if not isinstance(net, str) or not re.fullmatch(r"[1-9][0-9]{0,6}", net) or int(net) > int(fields["gross"]):
+            raise ValueError("전표 실중량을 확인하세요.")
+        fields["net"] = net
     return fields
 
 
@@ -152,13 +157,15 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                 labels.findIndex(label => ['인계번호', '인계서번호'].includes(label)),
                 labels.indexOf('인수일자'), labels.indexOf('차량번호')
             ];
+            const amount = labels.indexOf('배출자인계량');
+            const unit = labels.indexOf('단위');
             let select = labels.indexOf('선택');
             if (select < 0 && labels[0] === '' &&
                 fields[0]?.querySelector('input[type=checkbox], [role=checkbox]')) select = 0;
-            return {row, cols, select, width: labels.length};
+            return {row, cols, select, amount, unit, width: labels.length};
         }).filter(header => header.cols.every(col => col >= 0) && header.select >= 0);
         if (headers.length !== 1) return readIBSheet();
-        const {row, cols, select, width} = headers[0];
+        const {row, cols, select, amount, unit, width} = headers[0];
         for (let scope = row.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
             const records = rows.flatMap((candidate, index) => {
                 if (!scope.contains(candidate) || !visible(candidate)) return [];
@@ -167,7 +174,7 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                 if (values.length !== width) return [];
                 const [number, received, vehicle] = cols.map(col => values[col]);
                 if (!/^\d+$/.test(number) || !/^\d{4}-\d{2}-\d{2}$/.test(received)) return [];
-                return [{index, select: [...candidate.children].indexOf(fields[select]), number, received, vehicle}];
+                return [{index, select: [...candidate.children].indexOf(fields[select]), number, received, vehicle, amount: values[amount] || "", unit: values[unit] || ""}];
             });
             if (records.length) return records;
         }
@@ -186,7 +193,7 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                     if (!visible(cell) || cells(cell.parentElement).every(item => item !== cell)) continue;
                     const label = cell.textContent.replace(/[\s\u200b\ufeff]/g, '');
                     const key = label === '인계서번호' ? '인계번호' : label;
-                    if (['인계번호', '인수일자', '차량번호', '선택'].includes(key)) {
+                    if (['인계번호', '인수일자', '차량번호', '선택', '배출자인계량', '단위'].includes(key)) {
                         if (!labels.has(key)) labels.set(key, new Set());
                         labels.get(key).add(Math.round(center(cell)));
                     }
@@ -209,7 +216,9 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                         cell.matches('[class*="Bool"]'));
                     if (!selection) return [];
                     return [{index: rows.indexOf(candidate), select: [...candidate.children].indexOf(selection),
-                             number, received, vehicle}];
+                             number, received, vehicle,
+                             amount: labels.get('배출자인계량')?.size === 1 ? cellAt('배출자인계량')?.textContent.trim() : '',
+                             unit: labels.get('단위')?.size === 1 ? cellAt('단위')?.textContent.trim() : ''}];
                 });
                 return records.length ? [records] : [];
             });
@@ -256,9 +265,23 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
     return rows, title, records
 
 
+def manifest_kg(record):
+    amount = record.get("amount") or ""
+    if (record.get("unit") or "").strip().lower() != "kg":
+        return None
+    if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.0+)?", amount):
+        return None
+    return int(amount.split(".")[0].replace(",", ""))
+
+
 def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
     rows, title, records = read_manifest_records(page, state, reselect_vehicle)
     matches = matching_rows(records, fields["received"], vehicle)
+    if matches and fields.get("net"):
+        net = int(fields["net"])
+        matches = [index for index in matches if manifest_kg(records[index]) == net]
+        if len(matches) != 1:
+            raise ValueError(f"전표 실중량 {net:,} kg과 배출자 인계량이 일치하는 인계서가 {len(matches)}건이라 등록을 멈췄습니다.")
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
     record = records[matches[0]]
