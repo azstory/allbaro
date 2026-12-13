@@ -150,7 +150,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.2</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.3</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -866,6 +866,7 @@ function showSavedRecord(fields, manifestNumber) {
     ["인수일자", fields.received],
     ["차량번호", fields.vehicle],
     ["총중량", Number(fields.gross).toLocaleString("ko-KR") + " kg"],
+    ["실중량", fields.net ? Number(fields.net).toLocaleString("ko-KR") + " kg" : ""],
     ["인계서번호", manifestNumber]
   ]) {
     if (!value) continue;
