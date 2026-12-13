@@ -92,6 +92,8 @@ def extract(raw):
         elif gross[0] <= tare or gross[0] - tare != net + (deduction or 0):
             note = "총중량·공차중량·실중량이 맞지 않아 총중량과 시각을 비워뒀습니다."
         else:
+            if net > 0:
+                fields["net"] = str(net)
             fields["gross"] = str(gross[0])
             fields["time"] = gross[1]
             note = f"AI가 읽은 줄 · {label} {gross[0]:,} kg / {gross[1]}"
@@ -169,8 +171,9 @@ def recognize(image, endpoint):
     except ValueError:
         return result
     if "gross" in retry["fields"] and "time" in retry["fields"]:
-        for key in ("gross", "time"):
-            result["fields"][key] = retry["fields"][key]
+        for key in ("gross", "time", "net"):
+            if key in retry["fields"]:
+                result["fields"][key] = retry["fields"][key]
         result["note"] = "중량표 재판독 · " + retry["note"]
     else:
         result["note"] = "중량표 재판독 후에도 확인하지 못했습니다. " + retry["note"]
