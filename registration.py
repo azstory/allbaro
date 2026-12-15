@@ -341,7 +341,7 @@ def manifest_kg(record):
     return int(amount.split(".")[0].replace(",", ""))
 
 
-def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retry_vehicle=True):
+def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retry_vehicle=True, expected_manifest=None):
     rows, title, records = read_manifest_records(page, state, reselect_vehicle)
     matches = matching_rows(records, fields["received"], vehicle)
     if matches and fields.get("net"):
@@ -352,6 +352,8 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
     record = records[matches[0]]
+    if expected_manifest is not None and record["number"] != expected_manifest:
+        raise ValueError("다시 조회한 인계서가 처음 선택한 번호와 달라 저장을 멈췄습니다.")
     state["step"] = "일치하는 인계서 행 선택"
     cells = rows.nth(record["index"]).locator(":scope > *")
     def verify_row():
@@ -484,7 +486,8 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
             button(confirmation, "확인").click()
             notice.wait_for(state="hidden", timeout=5000)
         reselect_vehicle()
-        return choose_manifest(page, fields, vehicle, state, reselect_vehicle, retry_vehicle=False)
+        return choose_manifest(page, fields, vehicle, state, reselect_vehicle,
+                               retry_vehicle=False, expected_manifest=selected)
     return selected
 
 
@@ -900,6 +903,11 @@ def submit(context, fields, image, state):
         button(panel, "확인").click()
         notice.wait_for(state="hidden", timeout=5000)
         select_vehicle()
+        manifest_field = only(row(page, "인계서번호").locator(CONTROL), "인계서번호")
+        if not manifest_field.input_value().strip():
+            state["message"] = "차량 재선택으로 비워진 인계서번호를 다시 조회합니다."
+            choose_manifest(page, fields, plate(chosen), state, retry_vehicle=False,
+                            expected_manifest=state["manifest_number"])
         if not page.get_by_text(filename, exact=True).is_visible():
             raise ValueError("차량 재선택 후 첨부 사진을 확인하지 못해 저장을 멈췄습니다.")
     if response != ["saved"]:
