@@ -351,18 +351,33 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
     verify_row()
     state["step"] = "일치하는 인계서 행 체크"
     control = cells.nth(record["select"])
-    native = control.locator('input[type=checkbox]')
-    if native.count() == 1 and native.is_visible():
-        if not native.is_checked():
-            native.click()
-    elif control.get_attribute("aria-checked") != "true":
-        checkbox = control.locator('[role=checkbox], [aria-checked]')
-        if checkbox.count() != 1 or not checkbox.is_visible():
+    native = control.locator('input[type=checkbox]:visible')
+    widget = control.locator('[role=checkbox]:visible, [aria-checked]:visible')
+    # IBSheet can render the checkbox as an icon inside the cell without a native input.
+    sheet_off = control.locator('[class*="Bool0"]:visible')
+    sheet_on = control.locator('[class*="Bool1"]:visible')
+    if native.count() == 1:
+        native.check()
+    elif control.get_attribute("aria-checked") is not None:
+        if control.get_attribute("aria-checked") != "true":
             control.click()
-        elif checkbox.get_attribute("aria-checked") != "true":
-            checkbox.click()
-    if native.count() == 1 and not native.is_checked():
-        raise ValueError("일치한 인계서 행을 찾았지만 체크 상태가 반영되지 않았습니다.")
+        if control.get_attribute("aria-checked") != "true":
+            raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
+    elif widget.count() == 1 and widget.get_attribute("aria-checked") is not None:
+        if widget.get_attribute("aria-checked") != "true":
+            widget.click()
+        if widget.get_attribute("aria-checked") != "true":
+            raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
+    elif sheet_off.count() == 1 and not sheet_on.count():
+        sheet_off.click()
+        try:
+            sheet_on.wait_for(state="visible", timeout=2500)
+        except Exception as error:
+            if type(error).__name__ != "TimeoutError":
+                raise
+            raise ValueError("올바로 표에서 인계서 체크박스를 눌렀지만 체크 표시가 나타나지 않았습니다.") from error
+    elif sheet_on.count() != 1:
+        control.click()
     verify_row()
     state["step"] = "인계서 조회창의 선택 버튼 누르기"
     panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
