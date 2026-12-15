@@ -99,6 +99,36 @@ def select_option(select, matches, label):
     return text
 
 
+def select_vehicle_in_form(page, field, select, vehicle):
+    widgets = field.locator(".select2-selection:visible, .select2-choice:visible, .chosen-single:visible, "
+                            "button.dropdown-toggle:visible, [role=combobox]:not(select):visible")
+    triggers = [item for item in widgets.all() if item.is_visible()]
+    # Some widgets put the combobox role on a wrapper around the clickable selection.
+    known = field.locator(".select2-selection:visible, .select2-choice:visible, .chosen-single:visible, button.dropdown-toggle:visible")
+    if known.count():
+        triggers = known.all()
+    if not triggers:
+        return select_option(select, lambda code, name: plate(name) == plate(vehicle), "차량번호")
+    if len(triggers) != 1:
+        raise ValueError("차량번호 드롭다운을 하나로 확인하지 못했습니다.")
+    trigger = triggers[0]
+    if trigger.get_attribute("aria-expanded") != "true":
+        trigger.click()
+    option_text = re.compile(r"^\s*" + r"\s*".join(map(re.escape, plate(vehicle))) + r"\s*$")
+    options = page.locator(
+        ".select2-results__option:visible, .select2-result-selectable .select2-result-label:visible, .chosen-results .active-result:visible, "
+        ".bootstrap-select .dropdown-menu a:visible, [role=option]:not(option):visible"
+    ).filter(has_text=option_text)
+    matches = wait_for_portal_items(lambda: options.all(), timeout=5)
+    if len(matches) != 1 or matches[0].get_attribute("aria-disabled") == "true":
+        raise ValueError("드롭다운에서 선택할 차량번호를 하나로 확인하지 못했습니다.")
+    matches[0].click()
+    chosen = select.locator("option:checked").text_content(timeout=3000).strip()
+    if plate(chosen) != plate(vehicle):
+        raise ValueError("올바로 화면에서 차량번호 재선택이 반영되지 않았습니다.")
+    return chosen
+
+
 def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=False):
     state["step"] = "인계서번호 입력칸 확인"
     manifest = row(page, "인계서번호")
@@ -680,7 +710,10 @@ def submit(context, fields, image, state):
 
     state["step"] = "차량번호 선택"
     vehicle = fields["vehicle"]
-    vehicle_list = only(row(page, "차량번호").locator("select"), "차량번호")
+    vehicle_field = row(page, "차량번호")
+    vehicle_list = vehicle_field.locator("select")
+    if vehicle_list.count() != 1:
+        raise ValueError("차량번호 선택 목록을 하나로 확인하지 못했습니다.")
 
     def candidates():
         options = vehicle_list.locator("option").evaluate_all(
@@ -695,14 +728,13 @@ def submit(context, fields, image, state):
                          f"차량번호 {vehicle}와 일치하는 목록 항목이 {len(matches)}개라 등록을 멈췄습니다.")
     def select_vehicle():
         verify_dates()
-        return select_option(vehicle_list, lambda code, name: name == matches[0], "차량번호")
+        return select_vehicle_in_form(page, vehicle_field, vehicle_list, matches[0])
 
-    chosen = select_vehicle()
     state["step"] = "총중량 입력"
     set_value(only(row(page, "총중량").locator(CONTROL), "총중량"), fields["gross"])
+    state["step"] = "차량번호 드롭다운에서 선택"
+    chosen = select_vehicle()
     state["step"] = "인계서 조회 및 선택"
-    if vehicle_list.locator("option:checked").text_content().strip() != chosen:
-        select_vehicle()
     state["manifest_number"] = choose_manifest(page, fields, plate(chosen), state, select_vehicle)
     state["step"] = "계량증명서 첨부"
     png = image.startswith(b"\x89PNG")
@@ -1023,8 +1055,11 @@ def lookup_pending_records(context, fields, state):
                     wait_for_portal_items(lambda: vehicle_list.locator("option").evaluate_all(
                         "(items, name) => items.filter(item => item.value && !item.disabled && item.text.trim() === name).map(item => item.value)",
                         value), timeout=5)
-                    select_option(vehicle_list, lambda code, name: plate(name) == plate(value), "차량번호")
-                    _, _, records = read_manifest_records(page, state, allow_empty=True)
+                    def select_pending_vehicle():
+                        return select_vehicle_in_form(page, row(page, "차량번호"), vehicle_list, value)
+
+                    select_pending_vehicle()
+                    _, _, records = read_manifest_records(page, state, select_pending_vehicle, allow_empty=True)
                     if received.input_value() != date:
                         raise ValueError("올바로 인수일자가 변경되었습니다.")
                     if matching_rows(records, date, plate(value)):
