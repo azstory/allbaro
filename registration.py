@@ -53,6 +53,19 @@ def same_manifest_vehicle(actual, expected):
                for short, long in ((actual, expected), (expected, actual)))
 
 
+def confirmed_vehicle(expected, native, labels):
+    expected = plate(expected)
+    native = plate(native)
+    visible = [plate(label) for label in labels if label.strip()]
+    # A custom dropdown may display a valid selection while its backing select
+    # shows a placeholder. An explicit different plate still blocks saving.
+    if native not in ("", "전체", "선택", "선택하세요", "차량번호선택") and not same_manifest_vehicle(native, expected):
+        return False
+    if visible:
+        return all(same_manifest_vehicle(value, expected) for value in visible)
+    return same_manifest_vehicle(native, expected)
+
+
 def matching_rows(rows, received, vehicle):
     return [index for index, row in enumerate(rows)
             if row["received"].strip() == received and same_manifest_vehicle(row["vehicle"], vehicle)
@@ -831,11 +844,17 @@ def submit(context, fields, image, state):
         choice.value.set_files(payload)
     page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
     verify_dates()
-    if vehicle_list.locator("option:checked").text_content().strip() != chosen:
-        raise ValueError("저장 직전 차량번호 선택이 풀려 등록을 멈췄습니다.")
     number = only(row(page, "인계서번호").locator(CONTROL), "인계서번호")
     if number.input_value().strip() != state["manifest_number"]:
         raise ValueError("저장 직전 인계서번호가 바뀌어 등록을 멈췄습니다.")
+    native_vehicle = vehicle_list.evaluate(
+        "(select) => select.selectedOptions[0]?.textContent || ''")
+    shown_vehicle = vehicle_field.locator(
+        ".select2-selection__rendered:visible, .select2-chosen:visible, "
+        ".chosen-single > span:visible, .dropdown-toggle .filter-option-inner-inner:visible"
+    ).all_text_contents()
+    if not confirmed_vehicle(chosen, native_vehicle, shown_vehicle):
+        raise ValueError("저장 직전 올바로 차량번호를 확인하지 못해 등록을 멈췄습니다.")
     state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
