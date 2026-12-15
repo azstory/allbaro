@@ -437,9 +437,17 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
             amount = manifest_kg(record)
             weight = f" ({amount:,} kg)" if amount is not None else ""
             state["step"] = "PC에서 인계서 체크 대기"
-            state["message"] = (f"PC의 올바로 조회창에서 인계서 {selected}{weight} 한 행만 체크하고 "
-                                "아래 ‘선택’을 누르세요. 45초 동안 기다린 뒤 번호가 맞으면 등록을 이어갑니다.")
-            confirmed = wait_for_portal_items(confirmed_number, timeout=45)
+            state.update(
+                manual_manifest_check=True,
+                message=(f"PC의 올바로 조회창에서 인계서 {selected}{weight} 행만 체크하고 "
+                         "45초 안에 아래 ‘선택’을 누르세요.")
+            )
+            try:
+                confirmed = wait_for_portal_items(confirmed_number, timeout=45)
+            finally:
+                state.pop("manual_manifest_check", None)
+            if not confirmed:
+                raise ValueError(f"인계서 {selected}{weight} 체크와 선택이 45초 안에 확인되지 않아 저장을 멈췄습니다.")
             if confirmed == [selected]:
                 state["message"] = "인계서번호가 일치합니다. 사진 첨부와 저장을 진행합니다."
         if messages:
