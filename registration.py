@@ -108,18 +108,38 @@ def select_vehicle_in_form(page, field, select, vehicle):
     if known.count():
         triggers = known.all()
     if not triggers:
+        if select.is_visible():
+            options = select.locator("option").evaluate_all(
+                "(items) => items.map(item => [item.value, item.text.trim(), item.disabled, item.selected])")
+            placeholders = [code for code, label, disabled, _ in options
+                            if not disabled and label in ("전체", "선택", "선택하세요")]
+            if len(placeholders) == 1 and any(selected and plate(label) == plate(vehicle)
+                                              for _, label, _, selected in options):
+                select.select_option(value=placeholders[0])
         return select_option(select, lambda code, name: plate(name) == plate(vehicle), "차량번호")
     if len(triggers) != 1:
         raise ValueError("차량번호 드롭다운을 하나로 확인하지 못했습니다.")
     trigger = triggers[0]
-    if trigger.get_attribute("aria-expanded") != "true":
-        trigger.click()
-    option_text = re.compile(r"^\s*" + r"\s*".join(map(re.escape, plate(vehicle))) + r"\s*$")
     options = page.locator(
-        ".select2-results__option:visible, .select2-result-selectable .select2-result-label:visible, .chosen-results .active-result:visible, "
-        ".bootstrap-select .dropdown-menu a:visible, [role=option]:not(option):visible"
-    ).filter(has_text=option_text)
-    matches = wait_for_portal_items(lambda: options.all(), timeout=5)
+        ".select2-results__option:visible, .select2-result-selectable .select2-result-label:visible, "
+        ".chosen-results .active-result:visible, .bootstrap-select .dropdown-menu a:visible, "
+        "[role=option]:not(option):visible"
+    )
+
+    def open_options():
+        if not options.count() and trigger.get_attribute("aria-expanded") != "true":
+            trigger.click()
+
+    open_options()
+    wait_for_portal_items(lambda: options.all(), timeout=5)
+    selected = select.locator("option:checked")
+    if selected.count() == 1 and plate(selected.text_content()) == plate(vehicle):
+        reset = options.filter(has_text=re.compile(r"^\s*(?:전체|선택|선택하세요)\s*$"))
+        if reset.count() == 1 and reset.get_attribute("aria-disabled") != "true":
+            reset.click()
+            open_options()
+    option_text = re.compile(r"^\s*" + r"\s*".join(map(re.escape, plate(vehicle))) + r"\s*$")
+    matches = wait_for_portal_items(lambda: options.filter(has_text=option_text).all(), timeout=5)
     if len(matches) != 1 or matches[0].get_attribute("aria-disabled") == "true":
         raise ValueError("드롭다운에서 선택할 차량번호를 하나로 확인하지 못했습니다.")
     matches[0].click()
