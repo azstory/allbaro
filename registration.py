@@ -350,34 +350,40 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
     cells.nth(record["vehicleCell"]).click()
     verify_row()
     state["step"] = "일치하는 인계서 행 체크"
-    control = cells.nth(record["select"])
-    native = control.locator('input[type=checkbox]:visible')
-    widget = control.locator('[role=checkbox]:visible, [aria-checked]:visible')
-    # IBSheet can render the checkbox as an icon inside the cell without a native input.
-    sheet_off = control.locator('[class*="Bool0"]:visible')
-    sheet_on = control.locator('[class*="Bool1"]:visible')
-    if native.count() == 1:
-        native.check()
-    elif control.get_attribute("aria-checked") is not None:
-        if control.get_attribute("aria-checked") != "true":
+    needs_manual_choice = False
+    try:
+        control = cells.nth(record["select"])
+        native = control.locator('input[type=checkbox]:visible')
+        widget = control.locator('[role=checkbox]:visible, [aria-checked]:visible')
+        # IBSheet can render the checkbox as an icon inside the cell without a native input.
+        sheet_off = control.locator('[class*="Bool0"]:visible')
+        sheet_on = control.locator('[class*="Bool1"]:visible')
+        if native.count() == 1:
+            native.check()
+        elif control.get_attribute("aria-checked") is not None:
+            if control.get_attribute("aria-checked") != "true":
+                control.click()
+            if control.get_attribute("aria-checked") != "true":
+                raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
+        elif widget.count() == 1 and widget.get_attribute("aria-checked") is not None:
+            if widget.get_attribute("aria-checked") != "true":
+                widget.click()
+            if widget.get_attribute("aria-checked") != "true":
+                raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
+        elif sheet_off.count() == 1 and not sheet_on.count():
+            sheet_off.click()
+            try:
+                sheet_on.wait_for(state="visible", timeout=2500)
+            except Exception as error:
+                if type(error).__name__ != "TimeoutError":
+                    raise
+                raise ValueError("올바로 표에서 인계서 체크박스를 눌렀지만 체크 표시가 나타나지 않았습니다.") from error
+        elif sheet_on.count() != 1:
             control.click()
-        if control.get_attribute("aria-checked") != "true":
-            raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
-    elif widget.count() == 1 and widget.get_attribute("aria-checked") is not None:
-        if widget.get_attribute("aria-checked") != "true":
-            widget.click()
-        if widget.get_attribute("aria-checked") != "true":
-            raise ValueError("인계서 체크박스가 선택되지 않았습니다.")
-    elif sheet_off.count() == 1 and not sheet_on.count():
-        sheet_off.click()
-        try:
-            sheet_on.wait_for(state="visible", timeout=2500)
-        except Exception as error:
-            if type(error).__name__ != "TimeoutError":
-                raise
-            raise ValueError("올바로 표에서 인계서 체크박스를 눌렀지만 체크 표시가 나타나지 않았습니다.") from error
-    elif sheet_on.count() != 1:
-        control.click()
+    except Exception as error:
+        if not isinstance(error, ValueError) and type(error).__name__ != "TimeoutError":
+            raise
+        needs_manual_choice = True
     verify_row()
     state["step"] = "인계서 조회창의 선택 버튼 누르기"
     panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
@@ -393,7 +399,8 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
     page.on("dialog", read_dialog)
     selected = record["number"]
     try:
-        button(panel, "선택").click()
+        if not needs_manual_choice:
+            button(panel, "선택").click()
         state["step"] = "인계서번호 입력 반영 확인"
 
         def confirmed_number():
@@ -421,9 +428,20 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retr
             if number.count() != 1:
                 return []
             actual = number.input_value(timeout=1000).strip()
+            if actual and actual != selected:
+                raise ValueError("입력창의 인계서번호가 조회 결과와 달라 저장을 멈췄습니다.")
             return [selected] if actual == selected else []
 
-        confirmed = wait_for_portal_items(confirmed_number, timeout=10)
+        confirmed = [] if needs_manual_choice else wait_for_portal_items(confirmed_number, timeout=10)
+        if not confirmed and title.is_visible():
+            amount = manifest_kg(record)
+            weight = f" ({amount:,} kg)" if amount is not None else ""
+            state["step"] = "PC에서 인계서 체크 대기"
+            state["message"] = (f"PC의 올바로 조회창에서 인계서 {selected}{weight} 한 행만 체크하고 "
+                                "아래 ‘선택’을 누르세요. 45초 동안 기다린 뒤 번호가 맞으면 등록을 이어갑니다.")
+            confirmed = wait_for_portal_items(confirmed_number, timeout=45)
+            if confirmed == [selected]:
+                state["message"] = "인계서번호가 일치합니다. 사진 첨부와 저장을 진행합니다."
         if messages:
             message = " ".join(messages[0].split())
             rejected_vehicle = bool(retry_vehicle and reselect_vehicle and
@@ -807,6 +825,9 @@ def submit(context, fields, image, state):
     verify_dates()
     if vehicle_list.locator("option:checked").text_content().strip() != chosen:
         raise ValueError("저장 직전 차량번호 선택이 풀려 등록을 멈췄습니다.")
+    number = only(row(page, "인계서번호").locator(CONTROL), "인계서번호")
+    if number.input_value().strip() != state["manifest_number"]:
+        raise ValueError("저장 직전 인계서번호가 바뀌어 등록을 멈췄습니다.")
     state["step"] = "저장 버튼 찾기"
     save = button(page, "저장")
     state["save_started"] = True
