@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.14</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.15</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -329,7 +329,7 @@ function weightFromZeroSuffix(raw) {
       if (value) netWeights.add(kg(value[1]));
     }
   }
-  if (weighings.length !== 2 || weighings[0].time === weighings[1].time) return null;
+  if (weighings.length !== 2) return null;
   const [tare, gross] = weighings.sort((a,b) => a.value - b.value);
   if (tare.value <= 0 || gross.value > 10000000 || gross.value <= tare.value ||
       !netWeights.has(gross.value - tare.value)) return null;
@@ -374,7 +374,7 @@ function weightFromOCR(scans) {
     }
   }
   const candidates = [...timed.values()].filter(gross =>
-    [...timed.values()].some(tare => tare.value < gross.value && tare.time !== gross.time &&
+    [...timed.values()].some(tare => tare.value < gross.value &&
       untimed.has(gross.value - tare.value)));
   if (!candidates.length) {
     const recovered = scans.map(scan => weightFromZeroSuffix(scan.normalize("NFKC"))).filter(Boolean);
@@ -385,7 +385,7 @@ function weightFromOCR(scans) {
   if (candidates.length !== 1) return null;
   const gross = candidates[0];
   const nets = new Set([...timed.values()].filter(tare => tare.value < gross.value &&
-    tare.time !== gross.time && untimed.has(gross.value - tare.value)).map(tare => gross.value - tare.value));
+    untimed.has(gross.value - tare.value)).map(tare => gross.value - tare.value));
   return {gross:String(gross.value), time:gross.time, ...(nets.size === 1 ? {net:String([...nets][0])} : {})};
 }
 
@@ -426,6 +426,7 @@ async function numericOCR(photo, signal, report) {
     const passes = [
       {mode:"11", region:[0, 0, 1, 1]},
       {mode:"6", region:[0.49, 0.35, 0.43, 0.18]},
+      {mode:"6", region:[0.48, 0.42, 0.29, 0.15]},
       {mode:"6", region:[0.19, 0.60, 0.55, 0.24], focused:true},
       {mode:"11", region:[0.10, 0.25, 0.88, 0.53]},
       {mode:"11", region:[0.05, 0.40, 0.89, 0.39]},
