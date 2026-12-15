@@ -301,16 +301,50 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
         raise ValueError("일치한 인계서 행을 찾았지만 체크 상태가 반영되지 않았습니다.")
     state["step"] = "인계서 조회창의 선택 버튼 누르기"
     panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
-    button(panel, "선택").click()
-    selected = record["number"]
-    state["step"] = "인계서번호 입력 반영 확인"
-    def confirmed_number():
-        manifest = row(page, "인계서번호")
-        number = only(manifest.locator(CONTROL), "인계서번호")
-        return [selected] if number.input_value().strip() == selected else []
+    messages = []
 
-    if not wait_for_portal_items(confirmed_number, timeout=4):
-        raise ValueError("선택한 인계서번호가 입력창에 반영되지 않았습니다.")
+    def read_dialog(dialog):
+        messages.append(dialog.message)
+        dialog.dismiss()
+
+    page.on("dialog", read_dialog)
+    selected = record["number"]
+    try:
+        button(panel, "선택").click()
+        state["step"] = "인계서번호 입력 반영 확인"
+
+        def confirmed_number():
+            if messages:
+                return ["notice"]
+            notices = page.get_by_role("alertdialog").or_(page.get_by_role("alert"))
+            headings = page.get_by_role("heading", name="안내", exact=True)
+            for heading in headings.all():
+                if heading.is_visible():
+                    notices = notices.or_(heading.locator(
+                        "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or "
+                        ".//a[normalize-space(.)='확인']][1]"))
+            for notice in notices.all():
+                if notice.is_visible():
+                    message = " ".join(notice.inner_text().split())
+                    if message:
+                        messages.append(message)
+                        return ["notice"]
+            if title.is_visible():
+                return []
+            number = row(page, "인계서번호").locator(CONTROL).and_(page.locator("input:visible"))
+            if number.count() != 1:
+                return []
+            actual = number.input_value(timeout=1000).strip()
+            return [selected] if actual == selected else []
+
+        confirmed = wait_for_portal_items(confirmed_number, timeout=10)
+        if messages:
+            raise ValueError("올바로 안내: " + " ".join(messages[0].split())[:250])
+        if not confirmed:
+            raise ValueError("선택한 인계서번호가 입력창에 반영되지 않아 저장을 멈췄습니다. "
+                             "PC의 올바로 입력창에 열린 안내를 확인해 주세요.")
+    finally:
+        page.remove_listener("dialog", read_dialog)
     return selected
 
 
