@@ -174,7 +174,9 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                 if (values.length !== width) return [];
                 const [number, received, vehicle] = cols.map(col => values[col]);
                 if (!/^\d+$/.test(number) || !/^\d{4}-\d{2}-\d{2}$/.test(received)) return [];
-                return [{index, select: [...candidate.children].indexOf(fields[select]), number, received, vehicle, amount: values[amount] || "", unit: values[unit] || ""}];
+                return [{index, select: [...candidate.children].indexOf(fields[select]),
+                         numberCell: [...candidate.children].indexOf(fields[cols[0]]),
+                         vehicleCell: [...candidate.children].indexOf(fields[cols[2]]), number, received, vehicle, amount: values[amount] || "", unit: values[unit] || ""}];
             });
             if (records.length) return records;
         }
@@ -216,6 +218,8 @@ def read_manifest_records(page, state, reselect_vehicle=None, *, allow_empty=Fal
                         cell.matches('[class*="Bool"]'));
                     if (!selection) return [];
                     return [{index: rows.indexOf(candidate), select: [...candidate.children].indexOf(selection),
+                             numberCell: [...candidate.children].indexOf(cellAt('인계번호')),
+                             vehicleCell: [...candidate.children].indexOf(cellAt('차량번호')),
                              number, received, vehicle,
                              amount: labels.get('배출자인계량')?.size === 1 ? cellAt('배출자인계량')?.textContent.trim() : '',
                              unit: labels.get('단위')?.size === 1 ? cellAt('단위')?.textContent.trim() : ''}];
@@ -285,8 +289,18 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
     if len(matches) != 1:
         raise ValueError(f"조회 결과 {len(records)}건 중 인수일자와 차량번호가 일치하는 인계서가 한 건이어야 합니다.")
     record = records[matches[0]]
+    state["step"] = "일치하는 인계서 행 선택"
+    cells = rows.nth(record["index"]).locator(":scope > *")
+    def verify_row():
+        if (cells.nth(record["numberCell"]).text_content(timeout=1500).strip() != record["number"]
+                or plate(cells.nth(record["vehicleCell"]).text_content(timeout=1500)) != plate(record["vehicle"])):
+            raise ValueError("조회 결과 행이 바뀌어 인계서 선택을 멈췄습니다.")
+
+    verify_row()
+    cells.nth(record["vehicleCell"]).click()
+    verify_row()
     state["step"] = "일치하는 인계서 행 체크"
-    control = rows.nth(record["index"]).locator(":scope > *").nth(record["select"])
+    control = cells.nth(record["select"])
     native = control.locator('input[type=checkbox]')
     if native.count() == 1 and native.is_visible():
         if not native.is_checked():
@@ -299,6 +313,7 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
             checkbox.click()
     if native.count() == 1 and not native.is_checked():
         raise ValueError("일치한 인계서 행을 찾았지만 체크 상태가 반영되지 않았습니다.")
+    verify_row()
     state["step"] = "인계서 조회창의 선택 버튼 누르기"
     panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
     messages = []
