@@ -93,6 +93,8 @@
   .command-panel { grid-area: commands; }
   .transfer-actions { justify-content: flex-end; }
   #register { background: var(--pine); border-color: var(--pine); color: white; min-height: 48px; padding-inline: 22px; }
+  #manifest-check-notice { margin: 8px 0; padding: 12px; background: #fff4db; border: 1px solid #c7842a; border-radius: 8px; overflow-wrap: anywhere; }
+  #manifest-check-message { margin: 5px 0 0; }
   #registration-status:not(:empty) { margin: 8px 0 0; padding: 9px 12px; background: var(--sage); border-radius: 8px; overflow-wrap: anywhere; }
   #login-status:not(:empty) { margin-top: 8px; }
   summary { cursor: pointer; color: #215340; }
@@ -150,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.10</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.11</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -211,6 +213,10 @@
       <div class="command-panel">
       <div class="transfer-actions">
         <button id="retry" class="secondary" type="button" hidden>사진 다시 읽기</button>
+      </div>
+      <div id="manifest-check-notice" role="alert" hidden>
+        <strong>인계서 자동 체크 미확인</strong>
+        <p id="manifest-check-message"></p>
       </div>
       <p id="registration-status" role="status"></p>
       <section id="saved-record" hidden aria-labelledby="saved-title"><h2 id="saved-title">방금 등록한 내역</h2><dl id="saved-fields"></dl></section>
@@ -419,6 +425,7 @@ async function numericOCR(photo, signal, report) {
     const checked = new Map();
     const passes = [
       {mode:"11", region:[0, 0, 1, 1]},
+      {mode:"6", region:[0.49, 0.35, 0.43, 0.18]},
       {mode:"6", region:[0.19, 0.60, 0.55, 0.24], focused:true},
       {mode:"11", region:[0.10, 0.25, 0.88, 0.53]},
       {mode:"11", region:[0.05, 0.40, 0.89, 0.39]},
@@ -791,6 +798,8 @@ async function submitLogin(resume) {
 
 async function registerPhoto() {
   const display = el("registration-status");
+  const checkNotice = el("manifest-check-notice");
+  const checkMessage = el("manifest-check-message");
   const file = el("photo").files[0];
   const fields = Object.fromEntries([...keys, "received"].map(id => [id, el(id).value.trim()]));
   fields.gross = fields.gross.replaceAll(",", "");
@@ -826,7 +835,10 @@ async function registerPhoto() {
     }
     const identifier = result.id;
     for (let attempt = 0; attempt < 90; attempt++) {
-      display.textContent = result.message;
+      const needsCheck = result.status === "running" && result.manual_manifest_check === true;
+      if (needsCheck && checkMessage.textContent !== result.message) checkMessage.textContent = result.message;
+      checkNotice.hidden = !needsCheck;
+      display.textContent = needsCheck ? "" : result.message;
       const sameForm = el("photo").files[0] === file && Object.keys(fields).every(id =>
         el(id).value.trim().replaceAll(",", "") === fields[id]);
       if (sameForm && typeof result.manifest_number === "string") el("manifest-number").value = result.manifest_number;
@@ -852,6 +864,8 @@ async function registerPhoto() {
     display.textContent = sent ? "등록 결과를 받지 못했습니다. 재요청 전에 PC의 올바로 목록을 확인하세요." :
       "사진 파일을 읽지 못했습니다.";
   } finally {
+    checkNotice.hidden = true;
+    checkMessage.textContent = "";
     registeringPhoto = false;
     el("photo").disabled = false;
     retry.disabled = protectedPhotos.has(file);
