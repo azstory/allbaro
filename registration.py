@@ -308,7 +308,7 @@ def manifest_kg(record):
     return int(amount.split(".")[0].replace(",", ""))
 
 
-def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
+def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None, *, retry_vehicle=True):
     rows, title, records = read_manifest_records(page, state, reselect_vehicle)
     matches = matching_rows(records, fields["received"], vehicle)
     if matches and fields.get("net"):
@@ -347,6 +347,9 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
     state["step"] = "인계서 조회창의 선택 버튼 누르기"
     panel = title.locator("xpath=ancestor::*[.//button[normalize-space(.)='선택'] or .//a[normalize-space(.)='선택']][1]")
     messages = []
+    vehicle_notice_pattern = re.compile(r"^\s*차량번호를\s*선택해\s*주세요[.!]?\s*$")
+    vehicle_notice = page.get_by_text(vehicle_notice_pattern)
+    rejected_vehicle = False
 
     def read_dialog(dialog):
         messages.append(dialog.message)
@@ -360,6 +363,9 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
 
         def confirmed_number():
             if messages:
+                return ["notice"]
+            if any(item.is_visible() for item in vehicle_notice.all()):
+                messages.append("차량번호를 선택해 주세요.")
                 return ["notice"]
             notices = page.get_by_role("alertdialog").or_(page.get_by_role("alert"))
             headings = page.get_by_role("heading", name="안내", exact=True)
@@ -384,12 +390,27 @@ def choose_manifest(page, fields, vehicle, state, reselect_vehicle=None):
 
         confirmed = wait_for_portal_items(confirmed_number, timeout=10)
         if messages:
-            raise ValueError("올바로 안내: " + " ".join(messages[0].split())[:250])
+            message = " ".join(messages[0].split())
+            rejected_vehicle = bool(retry_vehicle and reselect_vehicle and
+                                    vehicle_notice_pattern.fullmatch(message) and not title.is_visible())
+            if not rejected_vehicle:
+                raise ValueError("올바로 안내: " + message[:250])
         if not confirmed:
             raise ValueError("선택한 인계서번호가 입력창에 반영되지 않아 저장을 멈췄습니다. "
                              "PC의 올바로 입력창에 열린 안내를 확인해 주세요.")
     finally:
         page.remove_listener("dialog", read_dialog)
+    if rejected_vehicle:
+        state["step"] = "차량번호 다시 선택 후 인계서 조회"
+        visible = [item for item in vehicle_notice.all() if item.is_visible()]
+        if visible:
+            notice = only(vehicle_notice, "차량번호 선택 안내")
+            confirmation = notice.locator(
+                "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
+            button(confirmation, "확인").click()
+            notice.wait_for(state="hidden", timeout=5000)
+        reselect_vehicle()
+        return choose_manifest(page, fields, vehicle, state, reselect_vehicle, retry_vehicle=False)
     return selected
 
 
