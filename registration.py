@@ -843,32 +843,65 @@ def submit(context, fields, image, state):
             button(page, "추가").click()
         choice.value.set_files(payload)
     page.get_by_text(filename, exact=True).wait_for(state="visible", timeout=8000)
-    verify_dates()
-    number = only(row(page, "인계서번호").locator(CONTROL), "인계서번호")
-    if number.input_value().strip() != state["manifest_number"]:
-        raise ValueError("저장 직전 인계서번호가 바뀌어 등록을 멈췄습니다.")
-    native_vehicle = vehicle_list.evaluate(
-        "(select) => select.selectedOptions[0]?.textContent || ''")
-    shown_vehicle = vehicle_field.locator(
-        ".select2-selection__rendered:visible, .select2-chosen:visible, "
-        ".chosen-single > span:visible, .dropdown-toggle .filter-option-inner-inner:visible"
-    ).all_text_contents()
-    if not confirmed_vehicle(chosen, native_vehicle, shown_vehicle):
-        raise ValueError("저장 직전 올바로 차량번호를 확인하지 못해 등록을 멈췄습니다.")
-    state["step"] = "저장 버튼 찾기"
-    save = button(page, "저장")
-    state["save_started"] = True
-    save.click(timeout=5000, no_wait_after=True)
+    def verify_before_save():
+        verify_dates()
+        number = only(row(page, "인계서번호").locator(CONTROL), "인계서번호")
+        if number.input_value().strip() != state["manifest_number"]:
+            raise ValueError("저장 직전 인계서번호가 바뀌어 등록을 멈췄습니다.")
+        native_vehicle = vehicle_list.evaluate(
+            "(select) => select.selectedOptions[0]?.textContent || ''")
+        shown_vehicle = vehicle_field.locator(
+            ".select2-selection__rendered:visible, .select2-chosen:visible, "
+            ".chosen-single > span:visible, .dropdown-toggle .filter-option-inner-inner:visible"
+        ).all_text_contents()
+        if not confirmed_vehicle(chosen, native_vehicle, shown_vehicle):
+            raise ValueError("저장 직전 올바로 차량번호를 확인하지 못해 등록을 멈췄습니다.")
+        gross = only(row(page, "총중량").locator(CONTROL), "총중량").input_value()
+        if gross.replace(",", "").strip() != fields["gross"]:
+            raise ValueError("총중량이 바뀌어 저장을 멈췄습니다.")
+        shown_time = [item.locator("option:checked").text_content().strip() for item in selects]
+        if any(not actual.isdigit() or int(actual) != int(expected)
+               for actual, expected in zip(shown_time, fields["time"].split(":"))):
+            raise ValueError("계량 시각이 바뀌어 저장을 멈췄습니다.")
+
     complete = page.get_by_text(
         re.compile(r"^\s*(정상적으로\s*)?(저장|등록|전송)(이)?\s*(되었습니다|완료되었습니다)\.?\s*$"))
     question = page.get_by_text(re.compile(r"^\s*저장\s*하시겠습니까\s*[?？]\s*$"))
+    missing_vehicle = page.get_by_text(re.compile(r"^\s*차량번호를\s*입력해\s*주세요[.!]?\s*$"))
 
     def save_response():
         if any(item.is_visible() for item in complete.all()):
             return ["saved"]
-        return [item for item in question.all() if item.is_visible()]
+        confirm = [item for item in question.all() if item.is_visible()]
+        if confirm:
+            return confirm
+        if any(item.is_visible() for item in missing_vehicle.all()):
+            return ["vehicle_required"]
+        return []
 
-    response = wait_for_portal_items(save_response, timeout=10)
+    for attempt in range(2):
+        verify_before_save()
+        state["step"] = "저장 버튼 찾기"
+        save = button(page, "저장")
+        state["save_started"] = True
+        save.click(timeout=5000, no_wait_after=True)
+        response = wait_for_portal_items(save_response, timeout=10)
+        if response != ["vehicle_required"]:
+            break
+
+        # Allbaro explicitly rejected the form before the confirmation step.
+        state["save_started"] = False
+        if attempt:
+            raise ValueError("올바로 안내: 차량번호를 입력해 주세요. 차량을 다시 선택해도 저장이 거절됐습니다.")
+        state["message"] = "올바로가 차량번호 입력을 요청했습니다. 같은 차량을 다시 선택하고 확인합니다."
+        notice = only(missing_vehicle, "차량번호 입력 안내")
+        panel = notice.locator(
+            "xpath=ancestor::*[.//button[normalize-space(.)='확인'] or .//a[normalize-space(.)='확인']][1]")
+        button(panel, "확인").click()
+        notice.wait_for(state="hidden", timeout=5000)
+        select_vehicle()
+        if not page.get_by_text(filename, exact=True).is_visible():
+            raise ValueError("차량 재선택 후 첨부 사진을 확인하지 못해 저장을 멈췄습니다.")
     if response != ["saved"]:
         if len(response) != 1:
             raise ValueError("올바로 저장확인 창을 하나로 확인하지 못했습니다.")
