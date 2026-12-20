@@ -1,6 +1,8 @@
 import datetime
 from decimal import Decimal
 import hashlib
+import json
+from pathlib import Path
 import queue
 import re
 import secrets
@@ -588,25 +590,45 @@ def open_weighing_input(context, list_page):
 
 
 def dismiss_home_notices(page):
-    # The home notices pair a one-day checkbox with their own close control.
-    page.locator("body").evaluate(r"""body => {
-        const normalize = text => (text || '').replace(/\s/g, '');
-        const controls = body.querySelectorAll('button, a, input[type=button], [role=button]');
-        for (const control of controls) {
-            if (!control.getClientRects().length ||
-                normalize(control.value || control.textContent) !== '닫기') continue;
-            for (let footer = control.parentElement; footer && footer !== body; footer = footer.parentElement) {
-                if (!footer.querySelector('input[type=checkbox]')) continue;
-                const label = normalize(footer.textContent);
-                if (label === '하루동안이창을열지않습니다.' ||
-                    label === '하루동안이창을열지않습니다.닫기' ||
-                    label === '닫기하루동안이창을열지않습니다.') {
-                    control.click();
+    closed = 0
+    for frame in page.frames:
+        if not SITE.match(frame.url):
+            continue
+        closed += frame.evaluate(r"""() => {
+            const visible = element => element.getClientRects().length &&
+                getComputedStyle(element).visibility === 'visible';
+            const normalize = text => (text || '').replace(/\s/g, '');
+            const selector = 'button, a, input[type=button], [role=button]';
+            const isClose = control => visible(control) &&
+                normalize(control.value || control.textContent) === '닫기';
+            let count = 0;
+            for (const control of document.querySelectorAll(selector)) {
+                if (!isClose(control)) continue;
+                for (let footer = control.parentElement; footer && footer !== document.body; footer = footer.parentElement) {
+                    const checkboxes = footer.querySelectorAll('input[type=checkbox]');
+                    if (!checkboxes.length) continue;
+                    const text = normalize(footer.textContent);
+                    if (checkboxes.length > 1 || text.length > 50) break;
+                    if (/하루동안이창을열지않습니다/.test(text) &&
+                        [...footer.querySelectorAll(selector)].filter(isClose).length === 1) {
+                        control.click();
+                        count++;
+                        break;
+                    }
                 }
-                break;
             }
-        }
-    }""")
+            return count;
+        }""")
+    return closed
+
+
+def hover_home_menu(page, item):
+    try:
+        item.hover(timeout=3000)
+    except Exception as error:
+        if type(error).__name__ != "TimeoutError" or not dismiss_home_notices(page):
+            raise
+        item.hover(timeout=3000)
 
 
 def open_weighing_from_menu(context, page):
@@ -620,13 +642,13 @@ def open_weighing_from_menu(context, page):
         sections = visible_menu("현장정보")
         if len(sections) != 1:
             return []
-        sections[0].hover(timeout=3000)
+        hover_home_menu(page, sections[0])
         links = wait_for_portal_items(lambda: visible_menu("영상정보 및 계량값"), timeout=2)
         if not links:
             groups = visible_menu("처리자 현장정보")
             if len(groups) != 1:
                 return []
-            groups[0].hover(timeout=3000)
+            hover_home_menu(page, groups[0])
             links = wait_for_portal_items(lambda: visible_menu("영상정보 및 계량값"), timeout=2)
     if len(links) != 1:
         return []
@@ -950,8 +972,10 @@ def signed_in(page):
 
 
 def login(context, credentials):
-    if any(signed_in(page) for page in context.pages):
-        return False
+    for page in portal_pages(context):
+        if signed_in(page):
+            dismiss_home_notices(page)
+            return False
     entry = next((page for page in context.pages if SITE.match(page.url) and LOGIN_PATH.search(page.url)), None)
     if entry is None:
         entry = context.new_page()
@@ -970,8 +994,10 @@ def login(context, credentials):
         password.fill(credentials["password"])
         submit_button.click()
         for _ in range(60):
-            if any(signed_in(page) for page in context.pages):
-                return True
+            for page in portal_pages(context):
+                if signed_in(page):
+                    dismiss_home_notices(page)
+                    return True
             entry.wait_for_timeout(250)
         raise ValueError("올바로 로그인 성공을 확인하지 못했습니다. 계정 정보나 추가 인증은 PC의 전용 Chrome에서 확인하세요.")
     finally:
@@ -1345,6 +1371,13 @@ class Registration:
         profile = tempfile.TemporaryDirectory(prefix="allbaro-session-")
         directory = profile.name
         try:
+            # Keep Chrome password prompts off in this temporary automation profile.
+            preferences = Path(directory) / "Default" / "Preferences"
+            preferences.parent.mkdir()
+            preferences.write_text(json.dumps({
+                "credentials_enable_service": False,
+                "profile": {"password_manager_enabled": False},
+            }), encoding="utf-8")
             with sync_playwright() as browser:
                 for attempt in range(3):
                     if self.stop.is_set():
