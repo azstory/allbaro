@@ -57,11 +57,13 @@ def extract(raw):
     note = ""
     candidate = None
     value = raw.get("date")
-    if isinstance(value, str) and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value):
-        try:
-            fields["date"] = datetime.date.fromisoformat(value).isoformat()
-        except ValueError:
-            pass
+    if isinstance(value, str):
+        date_match = re.fullmatch(r"(20\d{2}-\d{2}-\d{2})(?:-\d{3})?", value.strip())
+        if date_match:
+            try:
+                fields["date"] = datetime.date.fromisoformat(date_match[1]).isoformat()
+            except ValueError:
+                pass
 
     vehicle = raw.get("vehicle")
     if isinstance(vehicle, str):
@@ -141,8 +143,8 @@ def read_model(image, endpoint, prompt, timeout, *, schema=JSON_EXAMPLE, max_tok
 
 
 HEADER_PROMPT = """계량증명서 윗부분의 표에서 날짜와 차량번호 두 항목만 읽는다.
-'일자' 또는 '계량일자' 오른쪽의 연, 월, 일을 YYYY-MM-DD로 쓴다.
-'차량번호' 오른쪽의 차량번호는 문자열로 옮긴다. 숫자 네 자리만 적혀 있으면 네 자리 그대로 쓴다.
+'날짜', '일자', '계량일자' 또는 '1차일자'의 연, 월, 일을 YYYY-MM-DD로 쓴다. 날짜 끝의 -000 같은 전표 순번은 뺀다.
+'차량번호' 또는 '차번호' 오른쪽의 차량번호를 지역명과 한글까지 그대로 옮긴다. 숫자 네 자리만 적혀 있으면 네 자리 그대로 쓴다.
 전표 번호, 운전자, 거래처, 계량소 전화번호는 무시한다. 읽기 어려운 항목은 null로 둔다."""
 HEADER_SCHEMA = '{"date":"YYYY-MM-DD","vehicle":"차량번호"}'
 
@@ -577,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             endpoint = self.server.kobold_endpoint
             if self.path == "/api/read-weights":
                 result = read_model(image, endpoint, WEIGHTS_PROMPT, 100)
-                result["fields"] = {key: value for key, value in result["fields"].items() if key in ("gross", "time")}
+                result["fields"] = {key: value for key, value in result["fields"].items() if key in ("gross", "time", "net")}
             elif self.headers.get("X-Allbaro-Scan-Mode") == "header":
                 result = read_model(image, endpoint, HEADER_PROMPT, 45, schema=HEADER_SCHEMA, max_tokens=256)
                 result["fields"] = {key: value for key, value in result["fields"].items() if key in ("date", "vehicle")}

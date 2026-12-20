@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.16</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.17</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -205,9 +205,9 @@
           <label>인수일자 <input id="received" type="date"></label>
           <label>차량번호 <input id="vehicle" type="text"></label>
           <label>총중량 (kg) <input id="gross" type="text" inputmode="numeric"></label>
+          <label>실중량 (kg) <input id="net" type="text" readonly placeholder="판독값 없음"></label>
         </div>
         <input id="manifest-number" type="hidden">
-        <input id="net" type="hidden">
         <button id="register-reviewed" type="button">확인한 정보로 등록</button>
       </section>
       <div class="command-panel">
@@ -311,9 +311,29 @@ async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = f
 }
 
 
+function dateFromOCR(text) {
+  const normalized = text.normalize("NFKC").replace(/[‐‑‒–—−]/g, "-");
+  const dates = new Set([...normalized.matchAll(/(?<!\d)(20\d{2})[ \t-]*-[ \t-]*(\d{2})[ \t-]*-[ \t-]*(\d{2})(?!\d)/g)]
+    .map(match => match.slice(1).join("-")));
+  return dates.size === 1 ? [...dates][0] : "";
+}
+
+function confirmHeader(readings, ocrDates) {
+  const dates = readings.map(reading => reading.date).filter(Boolean);
+  const plates = readings.map(reading => reading.vehicle).filter(Boolean);
+  const bodies = new Set(plates.map(plate => plate.replace(/^[가-힣]+/, "")));
+  const regions = new Set(plates.map(plate => plate.match(/^[가-힣]+/)?.[0]).filter(Boolean));
+  const distinctDates = new Set(dates);
+  const date = distinctDates.size === 1 &&
+    (dates.length >= 2 || (ocrDates.size === 1 && ocrDates.has(dates[0]))) ? dates[0] : "";
+  const vehicle = plates.length >= 2 && bodies.size === 1 && regions.size <= 1 ?
+    (plates.find(plate => /^[가-힣]/.test(plate)) || plates[0]) : "";
+  return {date, vehicle};
+}
+
 function weightFromZeroSuffix(raw) {
   const amount = String.raw`(\d{1,3}(?:[ \t]*[,.][ \t]*\d{3})+|\d{3,8})`;
-  const time = String.raw`(?<!\d)([01O]?\d|2[0-3])[ \t]*[:.-][ \t]*([0-5]\d)[ \t|]+`;
+  const time = String.raw`(?<!\d)([01O]?\d|2[0-3])[ \t]*[:.-][ \t]*([0-5]\d)[ \t|«»]+`;
   const suffix = String.raw`[ \t|]+[0O](?:[ \t|]+[^\d\r\n]{0,12})?$`;
   const timed = new RegExp(time + amount + suffix, "i");
   const net = new RegExp(String.raw`^.*?(?<![\d,])` + amount + suffix, "i");
@@ -506,7 +526,7 @@ async function readSelectedPhoto() {
   showWeightStatus("계량증명서에서 총중량과 시각을 읽는 중입니다.");
   status("PC의 로컬 AI가 사진을 읽고 있습니다. 처음 실행할 때는 모델을 불러오는 시간이 걸립니다.");
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 300000);
+  const timeout = setTimeout(() => controller.abort(), 400000);
   try {
     const response = await fetch("./api/read", {
       method: "POST",
@@ -525,13 +545,11 @@ async function readSelectedPhoto() {
     const headerKeys = ["date", "vehicle"];
     const needsHeaderCheck = !result.fields.gross || !result.fields.time ||
       headerKeys.some(key => !el(key).value);
-    let headerConfirmed = !needsHeaderCheck;
+    const headerReadings = [result.fields];
+    const ocrDates = new Set();
     if (needsHeaderCheck) {
       status("전표의 날짜와 차량번호가 있는 부분을 확대해 다시 읽고 있습니다.");
-      const matches = (left, right) => headerKeys.every(key => left[key] && left[key] === right[key]);
-      let previous = Object.fromEntries(headerKeys.map(key => [key, el(key).value]));
-      let suggestion = null;
-      for (const region of [[0, 0, 1, 0.60], [0.08, 0.18, 0.84, 0.48]]) {
+      for (const region of [[0.10, 0.24, 0.80, 0.39], [0, 0, 1, 0.62]]) {
         try {
           const crop = await cropWeights(file, region);
           if (!crop) continue;
@@ -542,23 +560,13 @@ async function readSelectedPhoto() {
           });
           if (!reply.ok) continue;
           const {fields} = await reply.json();
-          if (!fields || !headerKeys.every(key => fields[key])) continue;
-          suggestion = fields;
-          if (matches(fields, previous)) {
-            headerConfirmed = true;
-            break;
-          }
-          previous = fields;
+          if (!fields) continue;
+          headerReadings.push(fields);
+          const checked = confirmHeader(headerReadings, ocrDates);
+          if (checked.date && checked.vehicle) break;
         } catch {
           if (controller.signal.aborted) break;
         }
-      }
-      if (suggestion) {
-        for (const key of headerKeys) {
-          el(key).value = suggestion[key];
-          result.fields[key] = el(key).value;
-        }
-        syncReceivedDate();
       }
     }
     if (!result.fields.gross || !result.fields.time) {
@@ -574,6 +582,10 @@ async function readSelectedPhoto() {
       try {
         const checked = await Promise.race([numericOCR(file, ocrAbort.signal, (text, rows) => {
           scanCount++;
+          for (const scan of [text, rows]) {
+            const date = dateFromOCR(scan);
+            if (date) ocrDates.add(date);
+          }
           diagnostic.textContent = "OCR 판독 " + scanCount + "회 완료";
           scanOutput.value += (scanOutput.value ? "\n\n" : "") + (rows || text).slice(0, 1800);
         }), new Promise(resolve => {
@@ -635,8 +647,18 @@ async function readSelectedPhoto() {
         // Keep any fields read from the original photo.
       }
     }
+    const checkedHeader = needsHeaderCheck ? confirmHeader(headerReadings, ocrDates) : result.fields;
+    const missingHeader = headerKeys.filter(key => !checkedHeader[key]);
+    const headerConfirmed = missingHeader.length === 0;
+    for (const key of headerKeys) {
+      const suggestion = headerReadings.find(reading => reading[key])?.[key];
+      result.fields[key] = checkedHeader[key] || suggestion || "";
+      el(key).value = result.fields[key];
+    }
+    syncReceivedDate();
     el("net").value = result.fields.net || "";
-    showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." :
+    const netStatus = result.fields.net ? " 실중량 " + Number(result.fields.net).toLocaleString("ko-KR") + " kg" : "";
+    showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." + netStatus :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
     if (headerConfirmed && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
@@ -647,7 +669,9 @@ async function readSelectedPhoto() {
       await registerPhoto();
     } else {
       el("registration-review").hidden = false;
-      status(!headerConfirmed ? "계량 날짜와 차량번호를 확인해 주세요. 확인 전에는 올바로에 등록하지 않습니다." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
+      status(!headerConfirmed ? "자동 대조 미확인 · " +
+        missingHeader.map(key => key === "date" ? "계량 날짜" : "차량번호").join(", ") +
+        ". 전표와 입력값을 대조한 뒤 확인한 정보로 등록해 주세요." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
   } catch {
