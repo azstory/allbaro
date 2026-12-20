@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.19</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.20</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -205,7 +205,7 @@
           <label>인수일자 <input id="received" type="date"></label>
           <label>차량번호 <input id="vehicle" type="text"></label>
           <label>총중량 (kg) <input id="gross" type="text" inputmode="numeric"></label>
-          <label>실중량 (kg) <input id="net" type="text" readonly placeholder="판독값 없음"></label>
+          <label>실중량 (kg) <input id="net" type="text" inputmode="numeric" placeholder="판독값 없음"></label>
         </div>
         <input id="manifest-number" type="hidden">
         <button id="register-reviewed" type="button">확인한 정보로 등록</button>
@@ -273,6 +273,7 @@ el("date").addEventListener("input", syncReceivedDate);
 
 let previewUrl;
 const retry = el("retry");
+const narrowWeightRegion = [0.02, 0.35, 0.96, 0.29];
 
 async function cropWeights(photo, region = [0.18, 0.27, 0.79, 0.49], enhance = false, focused = false) {
   const image = el("preview");
@@ -363,11 +364,11 @@ function weightFromZeroSuffix(raw) {
 function weightFromOCR(scans) {
   const timed = new Map();
   const untimed = new Set();
-  const amount = String.raw`(\d{1,3}(?:[,. ]\d{3})+|\d{3,8})`;
+  const amount = String.raw`(\d{1,3}(?:(?:[ \t]*[,.][ \t]*|[ \t]+)\d{3})+|\d{3,8})`;
   const unit = String.raw`[ \t]*k[gadq]\b`;
   const weight = new RegExp(amount + unit, "gi");
-  const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[\s|]*` + amount + "(?:" + unit + String.raw`|[ \t]+a(?=[ \t]*(?:[|\r\n]|$)))`, "gi");
-  const kg = value => Number(value.replace(/[,. ]/g, ""));
+  const pair = new RegExp(String.raw`(?<!\d)([01]?\d|2[0-3])[ \t]*[:.][ \t]*([0-5]\d)[ \t|«»]*` + amount + "(?:" + unit + String.raw`|[ \t]+a(?=[ \t]*(?:[|\r\n]|$)))`, "gi");
+  const kg = value => Number(value.replace(/[,.\s]/g, ""));
   for (const scan of scans) {
     const misreadTime = new RegExp(
       String.raw`(?<![\dA-Z])([01][0-9]|2[0-3])[ \t]*A[IL][ \t]*([0-5][0-9])[ \t]*[%2](?=[ \t|]+` +
@@ -427,7 +428,7 @@ function ocrRows(blocks) {
   return rows.map(row => row.words.sort((a,b) => a.left-b.left).map(word => word.text).join(" ")).join("\n");
 }
 
-async function numericOCR(photo, signal, report) {
+async function numericOCR(photo, signal, report, narrowReceipt) {
   const assets = new URL("./ocr/", location.href);
   if (!window.Tesseract) {
     await new Promise((resolve, reject) => {
@@ -449,6 +450,7 @@ async function numericOCR(photo, signal, report) {
     const checked = new Map();
     const passes = [
       {mode:"11", region:[0, 0, 1, 1]},
+      ...(narrowReceipt ? [{mode:"6", region:narrowWeightRegion, focused:true}] : []),
       {mode:"6", region:[0.49, 0.35, 0.43, 0.18]},
       {mode:"6", region:[0.48, 0.42, 0.29, 0.15]},
       {mode:"6", region:[0.19, 0.60, 0.55, 0.24], focused:true},
@@ -573,6 +575,8 @@ async function readSelectedPhoto() {
         }
       }
     }
+    const preview = el("preview");
+    const narrowReceipt = preview.naturalWidth > 0 && preview.naturalWidth / preview.naturalHeight < 0.62;
     if (!result.fields.gross || !result.fields.time) {
       showWeightStatus("숫자 OCR로 총중량과 시각을 검산하는 중입니다.");
       status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
@@ -592,7 +596,7 @@ async function readSelectedPhoto() {
           }
           diagnostic.textContent = "OCR 판독 " + scanCount + "회 완료";
           scanOutput.value += (scanOutput.value ? "\n\n" : "") + (rows || text).slice(0, 1800);
-        }), new Promise(resolve => {
+        }, narrowReceipt), new Promise(resolve => {
           ocrTimer = setTimeout(() => { ocrAbort.abort(); resolve({timedOut:true}); }, 75000);
         })]);
         if (checked?.timedOut) {
@@ -622,7 +626,7 @@ async function readSelectedPhoto() {
       showWeightStatus("확대한 중량표에서 총중량과 시각을 읽는 중입니다.");
       status("총중량과 시각이 빠져 중량표를 확대해 다시 읽는 중입니다.");
       try {
-        const crop = await cropWeights(file, [0.08, 0.25, 0.84, 0.66]);
+        const crop = await cropWeights(file, narrowReceipt ? narrowWeightRegion : [0.08, 0.25, 0.84, 0.66], narrowReceipt);
         if (crop) {
           const retryReply = await fetch("./api/read-weights", {
             method:"POST", headers:{"Content-Type":"application/octet-stream"},
@@ -678,7 +682,9 @@ async function readSelectedPhoto() {
       status(!headerConfirmed ? "자동 대조 미확인 · " +
         missingHeader.map(key => key === "date" ? "계량 날짜" : "차량번호").join(", ") +
         ". 전표와 입력값을 대조한 뒤 확인한 정보로 등록해 주세요." :
-        needsNetReview ? "차량번호 끝 4자리가 일치했지만 인계량과 대조할 실중량을 확인하지 못했습니다. 전표의 전체 차량번호를 확인해 주세요." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
+        result.weightConflict ? "중량 또는 시각의 판독값이 서로 다릅니다. 전표를 보고 입력해 주세요." :
+        !result.fields.gross || !result.fields.time ? "총중량과 같은 줄의 계량 시각을 확인하지 못했습니다. 전표에서 총중량·계량 시각·실중량을 확인해 입력해 주세요." :
+        needsNetReview ? "배출자 인계량과 대조할 실중량을 확인하지 못했습니다. 전표의 실중량을 입력해 주세요." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
   } catch {
@@ -691,10 +697,10 @@ async function readSelectedPhoto() {
   }
 }
 
-for (const key of [...keys, "received"]) {
+for (const key of [...keys, "received", "net"]) {
   el(key).addEventListener("input", () => {
     el("manifest-number").value = "";
-    if (key === "gross" || key === "time") el("net").value = "";
+    if (key === "gross") el("net").value = "";
   });
 }
 
@@ -835,11 +841,21 @@ async function registerPhoto() {
   const file = el("photo").files[0];
   const fields = Object.fromEntries([...keys, "received"].map(id => [id, el(id).value.trim()]));
   fields.gross = fields.gross.replaceAll(",", "");
-  if (el("net").value) fields.net = el("net").value;
+  const net = el("net").value.trim().replaceAll(",", "");
+  if (net) fields.net = net;
   if (registeringPhoto || !file || protectedPhotos.has(file)) return;
   if (!file.size || file.size > 12 * 1024 * 1024 ||
       Object.values(fields).some(value => !value)) {
     display.textContent = "계량 날짜나 차량번호 등 필수값을 확인하지 못해 등록을 멈췄습니다.";
+    return;
+  }
+  if (net && (!/^[1-9]\d{0,6}$/.test(net) || Number(net) > Number(fields.gross))) {
+    display.textContent = "실중량은 총중량 이하의 양수 kg로 입력해 주세요.";
+    return;
+  }
+  if (/^\d{4}$/.test(fields.vehicle) && !net) {
+    display.textContent = "차량번호가 끝 4자리인 전표는 배출자 인계량과 대조할 실중량을 입력해 주세요.";
+    el("registration-review").hidden = false;
     return;
   }
   registeringPhoto = true;
