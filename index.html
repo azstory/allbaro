@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.20</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.21</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -414,11 +414,60 @@ function weightFromOCR(scans) {
   return {gross:String(gross.value), time:gross.time, ...(nets.size === 1 ? {net:String([...nets][0])} : {})};
 }
 
-function ocrRows(blocks) {
-  const rows = [];
-  const boxes = (blocks || []).flatMap(block => (block.paragraphs || []).flatMap(paragraph =>
+function ocrWords(blocks) {
+  return (blocks || []).flatMap(block => (block.paragraphs || []).flatMap(paragraph =>
     (paragraph.lines || []).flatMap(line => line.words || [])));
-  for (const word of boxes.sort((a, b) => a.bbox.y0 - b.bbox.y0)) {
+}
+
+function weightFromPositions(words) {
+  const tokens = words.map(({text, bbox}) => ({
+    text:text.normalize("NFKC").trim().replace(/^[«»|]+|[«»|]+$/g, ""),
+    left:bbox.x0,
+    right:bbox.x1,
+    y:(bbox.y0 + bbox.y1) / 2,
+    height:bbox.y1 - bbox.y0
+  }));
+  const sameRow = (left, right) =>
+    Math.abs(left.y - right.y) <= Math.max(left.height, right.height) * 0.85;
+  const clocks = tokens.flatMap(token => {
+    const match = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(token.text.replace(/O/gi, "0"));
+    return match ? [{...token, time:match[1].padStart(2, "0") + ":" + match[2]}] : [];
+  });
+  const amounts = tokens.flatMap(token => {
+    const match = /^(\d{1,3}(?:[,.]\d{3})+|\d{3,8})(k[gadq])?$/i.exec(token.text);
+    if (!match) return [];
+    const printedUnit = match[2] || tokens.some(marker => /^[0O]$|^k[gadq]$/i.test(marker.text) &&
+      marker.left >= token.right && marker.left - token.right <= token.height * 3 && sameRow(token, marker));
+    const value = Number(match[1].replace(/[,.]/g, ""));
+    return (printedUnit || /[,.]/.test(match[1])) && value > 0 && value <= 10000000 ?
+      [{...token, value}] : [];
+  }).sort((a, b) => a.y - b.y);
+  const clocksFor = amount => clocks.filter(clock =>
+    clock.right <= amount.left && amount.left - clock.right <= amount.height * 22 &&
+    sameRow(clock, amount) && !amounts.some(other => other !== amount && other.left >= clock.right &&
+      other.right <= amount.left && sameRow(other, amount)));
+  const candidates = new Map();
+  for (const first of amounts) {
+    // The next two weights in the same right-aligned column must be the other weighing and the printed net.
+    const column = amounts.filter(token => token.y - first.y > Math.max(first.height, token.height) &&
+      Math.abs(token.right - first.right) <= first.height * 1.7);
+    const [second, net] = column;
+    if (!net || net.y - first.y > first.height * 16 ||
+        Math.abs(first.value - second.value) !== net.value || clocksFor(net).length) continue;
+
+    const gross = first.value > second.value ? first : second;
+    const matches = clocksFor(gross).sort((a, b) => b.right - a.right);
+    if (!matches.length || (matches[1] && matches[0].time !== matches[1].time &&
+        matches[0].right - matches[1].right <= gross.height)) continue;
+    const value = {gross:String(gross.value), time:matches[0].time, net:String(net.value)};
+    candidates.set([value.gross, value.time, value.net].join("/"), value);
+  }
+  return candidates.size > 1 ? {conflict:true} : [...candidates.values()][0] || null;
+}
+
+function ocrRows(boxes) {
+  const rows = [];
+  for (const word of [...boxes].sort((a, b) => a.bbox.y0 - b.bbox.y0)) {
     const {x0, y0, y1} = word.bbox;
     const center = (y0 + y1) / 2;
     const row = rows.find(item => Math.abs(item.center - center) < Math.max(item.height, y1 - y0) * 0.7);
@@ -466,19 +515,19 @@ async function numericOCR(photo, signal, report, narrowReceipt) {
       const {data} = await worker.recognize(source, {}, {text:true, blocks:true});
       if (signal.aborted) return null;
       const text = data.text || "";
-      const rows = ocrRows(data.blocks);
+      const words = ocrWords(data.blocks);
+      const rows = ocrRows(words);
       report(text, rows);
-      const variants = [weightFromOCR([text]), weightFromOCR([rows])].filter(Boolean);
-      if (variants.length === 2 &&
-          (variants[0].gross !== variants[1].gross || variants[0].time !== variants[1].time || variants[0].net !== variants[1].net)) {
-        return {conflict:true};
-      }
+      const positioned = weightFromPositions(words);
+      if (positioned?.conflict) return {conflict:true};
+      const variants = [weightFromOCR([text]), weightFromOCR([rows]), positioned].filter(value => value?.net);
       const found = variants[0];
       if (!found) continue;
-      const key = found.gross + "/" + found.time + "/" + (found.net || "");
+      const key = [found.gross, found.time, found.net].join("/");
+      if (variants.some(value => [value.gross, value.time, value.net].join("/") !== key)) return {conflict:true};
       checked.set(key, {found, count:(checked.get(key)?.count || 0) + 1});
       if (checked.size > 1) return {conflict:true};
-      if (variants.length === 2 || checked.get(key).count === 2) return found;
+      if (variants.length >= 2 || checked.get(key).count === 2) return found;
     }
     return checked.size === 1 ? [...checked.values()][0].found : null;
   } finally {
@@ -499,16 +548,16 @@ function showWeightCandidate(candidate, file) {
   const action = el("confirm-weight");
   if (!el("date").value || !el("received").value || !el("vehicle").value || !candidate || !/^\d{1,8}$/.test(candidate.gross) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) return;
   const formatted = Number(candidate.gross).toLocaleString("ko-KR");
-  action.textContent = formatted + " kg · " + candidate.time + " 원본과 일치하면 등록";
+  action.textContent = formatted + " kg · " + candidate.time + " 원본과 일치하면 입력";
   action.hidden = false;
-  action.onclick = async () => {
+  action.onclick = () => {
     if (el("photo").files[0] !== file || el("gross").value || el("time").value) return;
     el("gross").value = candidate.gross;
     el("time").value = candidate.time;
     el("manifest-number").value = "";
     action.hidden = true;
     showWeightStatus("원본에서 확인한 총중량과 시각을 입력했습니다.");
-    await registerPhoto();
+    el("net").focus();
   };
 }
 
@@ -534,17 +583,19 @@ async function readSelectedPhoto() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 400000);
   try {
-    const response = await fetch("./api/read", {
-      method: "POST",
-      headers: {"Content-Type": "application/octet-stream", "X-Allbaro-Scan-Mode": "full"},
-      body: file,
-      signal: controller.signal
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      showWeightStatus("사진 인식 요청에 실패했습니다. 다시 읽어주세요.");
-      status(result.error || "로컬 AI에서 사진을 읽지 못했습니다.");
-      return;
+    let result = {fields:{}, note:"로컬 AI의 전체 사진 판독에 실패했습니다."};
+    try {
+      const response = await fetch("./api/read", {
+        method: "POST",
+        headers: {"Content-Type": "application/octet-stream", "X-Allbaro-Scan-Mode": "full"},
+        body: file,
+        signal: controller.signal
+      });
+      const reading = await response.json();
+      if (response.ok && reading.fields) result = reading;
+      else if (reading.error) result.note = reading.error;
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
     }
     for (const key of keys) el(key).value = result.fields[key] || "";
     syncReceivedDate();
@@ -577,7 +628,7 @@ async function readSelectedPhoto() {
     }
     const preview = el("preview");
     const narrowReceipt = preview.naturalWidth > 0 && preview.naturalWidth / preview.naturalHeight < 0.62;
-    if (!result.fields.gross || !result.fields.time) {
+    if (!result.fields.gross || !result.fields.time || !result.fields.net) {
       showWeightStatus("숫자 OCR로 총중량과 시각을 검산하는 중입니다.");
       status("숫자 OCR로 총중량과 시각을 확인하는 중입니다.");
       const ocrAbort = new AbortController();
@@ -604,7 +655,9 @@ async function readSelectedPhoto() {
         } else if (!checked) {
           diagnostic.textContent = scanCount ? "OCR에서 글자를 읽었지만 중량과 시각 검산을 통과하지 못했습니다." :
             "숫자 OCR이 텍스트를 반환하지 않았습니다.";
-        } else if (checked.conflict) {
+        } else if (checked.conflict ||
+            (result.fields.gross && result.fields.gross !== checked.gross) ||
+            (result.fields.time && result.fields.time !== checked.time)) {
           result.note = "OCR 결과끼리 총중량 또는 시각이 달랐습니다. 원본을 보고 직접 입력하세요.";
           result.weightConflict = true;
         } else if (checked) {
@@ -622,7 +675,7 @@ async function readSelectedPhoto() {
       }
     }
     let candidate = result.weightCandidate;
-    if (!result.weightConflict && (!result.fields.gross || !result.fields.time)) {
+    if (!result.weightConflict && (!result.fields.gross || !result.fields.time || !result.fields.net)) {
       showWeightStatus("확대한 중량표에서 총중량과 시각을 읽는 중입니다.");
       status("총중량과 시각이 빠져 중량표를 확대해 다시 읽는 중입니다.");
       try {
@@ -634,12 +687,19 @@ async function readSelectedPhoto() {
           });
           const retryResult = await retryReply.json();
           if (retryReply.ok && retryResult.fields?.gross && retryResult.fields?.time) {
-            Object.assign(result.fields, retryResult.fields);
+            const fields = retryResult.fields;
+            if ((result.fields.gross && result.fields.gross !== fields.gross) ||
+                (result.fields.time && result.fields.time !== fields.time)) {
+              result.note = "전체 사진과 확대 사진에서 읽은 총중량 또는 시각이 다릅니다.";
+              result.weightConflict = true;
+            } else {
+              Object.assign(result.fields, fields);
+              result.note = "확대한 중량표에서 확인 · " + retryResult.note;
+            }
             if (!el("gross").value && !el("time").value) {
               el("gross").value = retryResult.fields.gross;
               el("time").value = retryResult.fields.time;
             }
-            result.note = "확대한 중량표에서 확인 · " + retryResult.note;
           } else {
             const nextCandidate = retryReply.ok ? retryResult.weightCandidate : null;
             if (candidate && nextCandidate &&
@@ -658,7 +718,7 @@ async function readSelectedPhoto() {
     const checkedHeader = needsHeaderCheck ? confirmHeader(headerReadings, ocrDates) : result.fields;
     const missingHeader = headerKeys.filter(key => !checkedHeader[key]);
     const headerConfirmed = missingHeader.length === 0;
-    const needsNetReview = checkedHeader.needsNetMatch && !result.fields.net;
+    const needsNetReview = !result.fields.net;
     for (const key of headerKeys) {
       const suggestion = key === "vehicle" ? checkedHeader.suggestedVehicle :
         headerReadings.find(reading => reading[key])?.[key];
@@ -670,7 +730,7 @@ async function readSelectedPhoto() {
     const netStatus = result.fields.net ? " 실중량 " + Number(result.fields.net).toLocaleString("ko-KR") + " kg" : "";
     showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." + netStatus :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
-    if (headerConfirmed && !needsNetReview && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
+    if (headerConfirmed && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
@@ -853,8 +913,8 @@ async function registerPhoto() {
     display.textContent = "실중량은 총중량 이하의 양수 kg로 입력해 주세요.";
     return;
   }
-  if (/^\d{4}$/.test(fields.vehicle) && !net) {
-    display.textContent = "차량번호가 끝 4자리인 전표는 배출자 인계량과 대조할 실중량을 입력해 주세요.";
+  if (!net) {
+    display.textContent = "배출자 인계량과 대조할 전표 실중량을 입력해 주세요.";
     el("registration-review").hidden = false;
     return;
   }
