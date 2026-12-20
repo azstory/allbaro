@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.18</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.19</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -321,14 +321,18 @@ function dateFromOCR(text) {
 function confirmHeader(readings, ocrDates) {
   const dates = readings.map(reading => reading.date).filter(Boolean);
   const plates = readings.map(reading => reading.vehicle).filter(Boolean);
-  const bodies = new Set(plates.map(plate => plate.replace(/^[가-힣]+/, "")));
-  const regions = new Set(plates.map(plate => plate.match(/^[가-힣]+/)?.[0]).filter(Boolean));
+  const fullPlates = plates.filter(plate => !/^\d{4}$/.test(plate));
+  const bodies = new Set(fullPlates.map(plate => plate.replace(/^[가-힣]+/, "")));
+  const regions = new Set(fullPlates.map(plate => plate.match(/^[가-힣]+/)?.[0]).filter(Boolean));
+  const suffixes = new Set(plates.map(plate => plate.slice(-4)));
   const distinctDates = new Set(dates);
   const date = distinctDates.size === 1 &&
     (dates.length >= 2 || (ocrDates.size === 1 && ocrDates.has(dates[0]))) ? dates[0] : "";
-  const vehicle = plates.length >= 2 && bodies.size === 1 && regions.size <= 1 ?
-    (plates.find(plate => /^[가-힣]/.test(plate)) || plates[0]) : "";
-  return {date, vehicle};
+  const preferredPlate = fullPlates.find(plate => /^[가-힣]/.test(plate)) || fullPlates[0];
+  const vehicle = plates.length >= 2 && suffixes.size === 1 && bodies.size <= 1 && regions.size <= 1 ?
+    (preferredPlate || plates[0]) : "";
+  return {date, vehicle, needsNetMatch: Boolean(vehicle && fullPlates.length < 2),
+    suggestedVehicle: (bodies.size === 1 && regions.size <= 1 ? preferredPlate : "") || plates[0]};
 }
 
 function weightFromZeroSuffix(raw) {
@@ -563,7 +567,7 @@ async function readSelectedPhoto() {
           if (!fields) continue;
           headerReadings.push(fields);
           const checked = confirmHeader(headerReadings, ocrDates);
-          if (checked.date && checked.vehicle) break;
+          if (checked.date && checked.vehicle && !checked.needsNetMatch) break;
         } catch {
           if (controller.signal.aborted) break;
         }
@@ -650,8 +654,10 @@ async function readSelectedPhoto() {
     const checkedHeader = needsHeaderCheck ? confirmHeader(headerReadings, ocrDates) : result.fields;
     const missingHeader = headerKeys.filter(key => !checkedHeader[key]);
     const headerConfirmed = missingHeader.length === 0;
+    const needsNetReview = checkedHeader.needsNetMatch && !result.fields.net;
     for (const key of headerKeys) {
-      const suggestion = headerReadings.find(reading => reading[key])?.[key];
+      const suggestion = key === "vehicle" ? checkedHeader.suggestedVehicle :
+        headerReadings.find(reading => reading[key])?.[key];
       result.fields[key] = checkedHeader[key] || suggestion || "";
       el(key).value = result.fields[key];
     }
@@ -660,18 +666,19 @@ async function readSelectedPhoto() {
     const netStatus = result.fields.net ? " 실중량 " + Number(result.fields.net).toLocaleString("ko-KR") + " kg" : "";
     showWeightStatus(result.fields.gross && result.fields.time ? "총중량과 시각을 확인했습니다." + netStatus :
       (result.note || "총중량과 시각을 확인하지 못했습니다. 원본을 보고 입력하세요."));
-    if (headerConfirmed && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
+    if (headerConfirmed && !needsNetReview && !result.weightConflict && !el("gross").value && !el("time").value) showWeightCandidate(candidate, file);
     evidence.textContent = result.note || "";
     evidence.hidden = !result.note;
     const count = keys.filter(key => result.fields[key]).length;
-    if (headerConfirmed && !result.weightConflict && keys.every(key => result.fields[key]) && el("received").value) {
+    if (headerConfirmed && !needsNetReview && !result.weightConflict && keys.every(key => result.fields[key]) && el("received").value) {
       status("사진 판독을 마쳤습니다. 올바로에 등록합니다.");
       await registerPhoto();
     } else {
       el("registration-review").hidden = false;
       status(!headerConfirmed ? "자동 대조 미확인 · " +
         missingHeader.map(key => key === "date" ? "계량 날짜" : "차량번호").join(", ") +
-        ". 전표와 입력값을 대조한 뒤 확인한 정보로 등록해 주세요." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
+        ". 전표와 입력값을 대조한 뒤 확인한 정보로 등록해 주세요." :
+        needsNetReview ? "차량번호 끝 4자리가 일치했지만 인계량과 대조할 실중량을 확인하지 못했습니다. 전표의 전체 차량번호를 확인해 주세요." : count ? "일부 정보를 확인하지 못해 자동 등록을 멈췄습니다. 사진을 다시 읽거나 숫자 OCR 판독 내용을 확인해 주세요." :
         "사진을 읽지 못했습니다. 다시 첨부해 주세요.");
     }
   } catch {
