@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-scan-mode="ai">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -152,7 +152,7 @@
 <body>
 <main>
   <header class="app-header">
-    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.21</span></div>
+    <div class="app-title"><h1>올바로 계량증명서 입력</h1><span class="version">v1.22</span> <span id="scan-mode" class="version">AI 판독판</span></div>
     <div class="connection-status" aria-label="접속 상태">
       <span id="server-connection">도우미 서버 확인 중</span>
       <span id="portal-connection">올바로 로그인 확인 중</span>
@@ -179,7 +179,7 @@
       <div class="photo-panel">
       <div class="attachment">
         <header class="pane-heading"><h2 id="transfer-title">계량증명서 등록</h2></header>
-        <label class="photo-picker" for="photo">사진 첨부하고 등록</label>
+        <label class="photo-picker" id="photo-label" for="photo">사진 첨부하고 등록</label>
         <input id="photo" type="file" accept=".jpg,.jpeg,.png">
         <table id="attachment-list" hidden>
           <thead><tr><th scope="col">선택한 파일</th><th scope="col">크기 (KB)</th></tr></thead>
@@ -198,7 +198,7 @@
     <button id="confirm-weight" type="button" hidden></button>
       </div>
       <section id="registration-review" hidden aria-label="등록 정보 확인">
-        <p>전표와 대조해 잘못 읽힌 값을 고쳐주세요.</p>
+        <p id="review-instructions">전표와 대조해 잘못 읽힌 값을 고쳐주세요.</p>
         <div class="fields">
           <label>계량 날짜 <input id="date" type="date"></label>
           <label>계량 시각 <input id="time" type="time"></label>
@@ -264,6 +264,14 @@
 const el = id => document.getElementById(id);
 const keys = ["date","time","vehicle","gross"];
 const status = message => { el("status").textContent = message; };
+const manualMode = document.documentElement.dataset.scanMode === "manual";
+if (manualMode) {
+  el("scan-mode").textContent = "수동 입력판";
+  el("photo-label").textContent = "계량증명서 사진 첨부";
+  el("review-instructions").textContent = "전표를 보면서 계량 정보와 실중량을 입력해 주세요.";
+  el("net").removeAttribute("placeholder");
+  status("계량증명서 사진을 첨부한 뒤 내용을 직접 입력합니다.");
+}
 function syncReceivedDate() {
   el("received").value = el("date").value;
   el("manifest-number").value = "";
@@ -780,9 +788,9 @@ el("photo").addEventListener("change", () => {
   const image = el("preview");
   const evidence = el("evidence");
   evidence.hidden = true;
-  for (const key of [...keys, "received"]) el(key).value = "";
+  for (const key of [...keys, "received", "net"]) el(key).value = "";
   image.hidden = !file;
-  retry.hidden = !file;
+  retry.hidden = manualMode || !file;
   if (!file) {
     image.removeAttribute("src");
     previewUrl = undefined;
@@ -791,9 +799,18 @@ el("photo").addEventListener("change", () => {
   }
   previewUrl = URL.createObjectURL(file);
   image.src = previewUrl;
+  if (manualMode) {
+    if (!/\.(jpe?g|png)$/i.test(file.name) || !file.size || file.size > 12 * 1024 * 1024) {
+      status("12MB 이하의 JPG 또는 PNG 사진을 선택하세요.");
+      return;
+    }
+    el("registration-review").hidden = false;
+    status("사진을 첨부했습니다. 계량 정보를 입력해 주세요.");
+    return;
+  }
   readSelectedPhoto();
 });
-retry.addEventListener("click", readSelectedPhoto);
+if (!manualMode) retry.addEventListener("click", readSelectedPhoto);
 el("register-reviewed").addEventListener("click", registerPhoto);
 
 

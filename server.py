@@ -394,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def connection_status(self):
-        version = self.server.running_version
+        version = {**self.server.running_version, "scan_mode": self.server.scan_mode}
         sessions = self.server.registration
         if sessions is None:
             self.respond(200, {"login": "disabled", **version})
@@ -419,7 +419,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/ocr/"):
             name = self.path[len("/ocr/"):]
-            if name not in OCR_ASSETS:
+            if self.server.scan_mode == "manual" or name not in OCR_ASSETS:
                 self.respond(404, {"error": "OCR 파일을 찾을 수 없습니다."})
                 return
             try:
@@ -442,7 +442,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.respond(200, state)
             return
         if self.path in ("/", "/index.html"):
-            self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            page = PAGE.read_bytes()
+            if self.server.scan_mode == "manual":
+                page = page.replace(b'data-scan-mode="ai"', b'data-scan-mode="manual"', 1)
+            self.reply(200, page, "text/html; charset=utf-8")
         else:
             self.respond(404, {"error": "페이지를 찾을 수 없습니다."})
 
@@ -558,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/registration":
             self.submit_registration()
             return
-        if self.path not in ("/api/read", "/api/read-weights"):
+        if self.server.scan_mode == "manual" or self.path not in ("/api/read", "/api/read-weights"):
             self.respond(404, {"error": "페이지를 찾을 수 없습니다."})
             return
         if self.headers.get("Content-Type") != "application/octet-stream" or self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
@@ -602,12 +605,14 @@ def main():
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--kobold-port", type=int, default=5001)
     parser.add_argument("--register", action="store_true")
+    parser.add_argument("--manual", action="store_true", help="Disable AI and OCR photo recognition")
     parser.add_argument("--auto-update", action="store_true")
     args = parser.parse_args()
     if args.auto_update and not args.register:
         parser.error("--auto-update requires --register")
     address = "0.0.0.0" if args.lan and not args.register else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), Handler) as server:
+        server.scan_mode = "manual" if args.manual else "ai"
         server.kobold_endpoint = KOBOLDCPP if args.kobold_port == 5001 else f"http://127.0.0.1:{args.kobold_port}"
         server.slot = threading.Lock()
         server.running_version = running_version()
@@ -621,7 +626,7 @@ def main():
         print(f"PC: http://127.0.0.1:{args.port}/")
         if args.lan and not args.register:
             print(f"iPhone (같은 Wi-Fi): http://PC의-IPv4주소:{args.port}/")
-        print(f"KoboldCpp: {server.kobold_endpoint}", flush=True)
+        print("수동 입력판" if args.manual else f"AI 판독판 · KoboldCpp: {server.kobold_endpoint}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
